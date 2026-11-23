@@ -149,6 +149,7 @@ STRICT HONESTY: everything 100% true to what is said in that part. Respectful рж
 """
 
 
+DEAD = set()  # Gemini models that no longer exist
 TICK = None  # set by run.py: handles Telegram button presses while Gemini is busy
 
 
@@ -202,9 +203,13 @@ def find_segments(video: Path, duration: float, request: str = ""):
             prompt += (f"\nNOTE: this audio is piece {n} of {len(starts)} of a longer class. Give timestamps from "
                        f"the start of THIS audio piece. If nothing in this piece fits, return an empty list.")
         resp = None
-        models = [model] + [m for m in CFG.get("gemini_fallback_models", []) if m != model]
-        for attempt in range(4):
-            m = models[min(attempt // 2, len(models) - 1)]  # 2 tries on the main model, then the backup
+        models = [x for x in dict.fromkeys([model] + CFG.get("gemini_fallback_models", [])) if x not in DEAD]
+        out_of_quota = set()
+        for attempt in range(5):
+            usable = [x for x in models if x not in DEAD and x not in out_of_quota]
+            if not usable:
+                break
+            m = usable[0]
             try:
                 resp = client.models.generate_content(
                     model=m, contents=[f, prompt],
@@ -212,8 +217,22 @@ def find_segments(video: Path, duration: float, request: str = ""):
                                                        response_schema=Result, temperature=0.2))
                 break
             except Exception as e:
-                log(f"Gemini error ({m}, try {attempt + 1}): {str(e)[:160]}")
-                _wait(45 * (attempt + 1))
+                msg = str(e)
+                log(f"Gemini error ({m}, try {attempt + 1}): {msg[:160]}")
+                if "404" in msg[:40] or "NOT_FOUND" in msg[:60]:
+                    DEAD.add(m)  # model retired: never try it again
+                    continue
+                if "RESOURCE_EXHAUSTED" in msg[:80]:
+                    out_of_quota.add(m)  # free daily limit for this model: try the next model now
+                    continue
+                _wait(45 * (attempt + 1))  # busy (503): wait and retry
+        if resp is None and models and all(x in DEAD or x in out_of_quota for x in models):
+            try:
+                client.files.delete(name=f.name)
+            except Exception:
+                pass
+            chunk.unlink(missing_ok=True)
+            raise RuntimeError("Gemini daily free limit reached on every model")
         try:
             client.files.delete(name=f.name)
         except Exception:
