@@ -4,6 +4,11 @@ on:
   schedule:
     - cron: "7,37 * * * *"   # every 30 min: read Telegram buttons, post at 3 PM / 9 PM, make new clips
   workflow_dispatch:
+    inputs:
+      update:
+        description: "Telegram update from the relay (filled automatically)"
+        required: false
+        default: ""
 
 concurrency:
   group: class-clips
@@ -23,6 +28,7 @@ jobs:
       FB_PAGE_TOKEN: ${{ secrets.FB_PAGE_TOKEN }}
       TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
       TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+      UPDATE_JSON: ${{ github.event.inputs.update }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

@@ -39,9 +39,51 @@ def more_button(source_id):
     return {"inline_keyboard": [[{"text": "➕ এই ক্লাস থেকে আরেকটা অংশ চাই", "callback_data": f"mo:{source_id}"}]]}
 
 
+def relay_key():
+    """Shared key with the Cloudflare relay, derived from the bot token (same formula as the worker)."""
+    import hashlib, hmac
+    return hmac.new(os.environ["TELEGRAM_BOT_TOKEN"].encode(), b"helal-relay", hashlib.sha256).hexdigest()[:40]
+
+
+def relay_url():
+    from common import CFG
+    return (CFG.get("relay_url") or "").rstrip("/")
+
+
+def ensure_webhook(state):
+    """Point Telegram at the relay once (or remove the webhook if the relay is switched off)."""
+    url = relay_url()
+    want = url + "/tg" if url else ""
+    if state.get("webhook") == want:
+        return
+    if want:
+        _call("setWebhook", url=want, secret_token=relay_key(),
+              allowed_updates=["message", "callback_query"])
+    else:
+        _call("deleteWebhook")
+    state["webhook"] = want
+
+
 def get_updates(offset):
-    return _call("getUpdates", offset=offset, timeout=0,
-                 allowed_updates=["message", "callback_query"])
+    url = relay_url()
+    if not url:
+        return _call("getUpdates", offset=offset, timeout=0,
+                     allowed_updates=["message", "callback_query"])
+    out = {}
+    try:
+        r = requests.get(f"{url}/updates", params={"offset": offset},
+                         headers={"X-Key": relay_key()}, timeout=60)
+        for u in r.json().get("result", []):
+            out[u["update_id"]] = u
+    except Exception as e:
+        print(f"relay read failed: {e}", flush=True)
+    try:  # the update that started this run (in case the relay list is slow to show it)
+        u = json.loads(os.environ.get("UPDATE_JSON") or "null")
+        if u and u.get("update_id", -1) >= offset:
+            out.setdefault(u["update_id"], u)
+    except ValueError:
+        pass
+    return [out[k] for k in sorted(out)]
 
 
 def send_video(path: Path, caption: str, markup=None, width=None, height=None, duration=None):

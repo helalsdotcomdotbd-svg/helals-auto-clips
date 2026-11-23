@@ -471,6 +471,14 @@ def main():
 
     if "--check" in sys.argv:
         try:
+            had = state.get("webhook")
+            tg.ensure_webhook(state)
+            if state.get("webhook") != had:
+                save(drive, state)
+                log(f"Telegram webhook: {state['webhook'] or 'off'}")
+        except Exception as e:
+            log(f"Webhook setup failed: {e}")
+        try:
             me = tg._call("getMe")
             log(f"Bot: @{me.get('username')}, linked chat: {'yes' if tg.CHAT_ID else 'no'}")
         except Exception as e:
