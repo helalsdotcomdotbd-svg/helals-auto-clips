@@ -23,7 +23,6 @@ jobs:
       FB_PAGE_TOKEN: ${{ secrets.FB_PAGE_TOKEN }}
       TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
       TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-      WORK_DIR: ${{ runner.temp }}/work
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
