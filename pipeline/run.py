@@ -125,6 +125,7 @@ def make_new(drive, state):
             c["status"] = ERROR
         state["clips"][cid] = c
         save(drive, state)
+        read_telegram(drive, state)  # button presses made while this long job runs are handled right away
     src.unlink(missing_ok=True)
 
 
@@ -489,6 +490,11 @@ def main():
     redo_edits(drive, state)
     do_requests(drive, state)
     make_new(drive, state)
+    # anything pressed during the long work above
+    read_telegram(drive, state)
+    publish_approved(drive, state)
+    redo_edits(drive, state)
+    do_requests(drive, state)
 
 
 if __name__ == "__main__":

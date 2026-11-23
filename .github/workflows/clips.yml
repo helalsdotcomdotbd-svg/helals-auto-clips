@@ -2,7 +2,7 @@ name: Class clips
 
 on:
   schedule:
-    - cron: "7 * * * *"   # every hour: read Telegram buttons, upload approved, make new clips
+    - cron: "7,37 * * * *"   # every 30 min: read Telegram buttons, post at 3 PM / 9 PM, make new clips
   workflow_dispatch:
 
 concurrency:
