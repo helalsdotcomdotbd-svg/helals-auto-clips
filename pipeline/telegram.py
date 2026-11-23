@@ -7,11 +7,11 @@ import requests
 API = "https://api.telegram.org/bot{token}/{method}"
 
 
-def _call(method, files=None, timeout=60, **params):
+def _call(method, files=None, http_timeout=60, **params):
     url = API.format(token=os.environ["TELEGRAM_BOT_TOKEN"], method=method)
     data = {k: (json.dumps(v, ensure_ascii=False) if isinstance(v, (dict, list)) else v)
             for k, v in params.items() if v is not None}
-    r = requests.post(url, data=data, files=files, timeout=timeout)
+    r = requests.post(url, data=data, files=files, timeout=http_timeout)
     body = r.json()
     if not body.get("ok"):
         raise RuntimeError(f"Telegram {method}: {body.get('description')}")
@@ -42,7 +42,7 @@ def get_updates(offset):
 
 def send_video(path: Path, caption: str, markup=None, width=None, height=None, duration=None):
     with open(path, "rb") as f:
-        return _call("sendVideo", files={"video": (path.name, f, "video/mp4")}, timeout=900,
+        return _call("sendVideo", files={"video": (path.name, f, "video/mp4")}, http_timeout=900,
                      chat_id=chat_id(), caption=caption[:1024], parse_mode="HTML",
                      supports_streaming="true", reply_markup=markup,
                      width=width, height=height, duration=duration)["message_id"]
