@@ -35,6 +35,10 @@ def buttons(cid):
     ]]}
 
 
+def more_button(source_id):
+    return {"inline_keyboard": [[{"text": "➕ এই ক্লাস থেকে আরেকটা অংশ চাই", "callback_data": f"mo:{source_id}"}]]}
+
+
 def get_updates(offset):
     return _call("getUpdates", offset=offset, timeout=0,
                  allowed_updates=["message", "callback_query"])

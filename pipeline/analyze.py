@@ -123,7 +123,28 @@ def snap(st, en, pauses):
     return st, en
 
 
-def find_segments(video: Path, duration: float):
+REQUEST_PROMPT = """You are the video editor for HELAL'S English Centre (Bangladeshi spoken-English school for expatriates).
+The attached audio is a recorded online class (Bangla, English or mixed). Listen to the WHOLE recording.
+
+The teacher asked for a specific part, in his own words (Bangla, maybe voice-typed):
+"{request}"
+
+Find the part(s) that match this request best (usually 1, at most 2) and choose the most beautiful, engaging
+stretch of it. Decide "short" (vertical, {short_min}-{short_max} s, one strong highlight) or "long"
+(landscape, the complete conversation, {long_min}-{long_max} s); if the teacher says short/long/Reel/বড়, follow it.
+Start at the beginning of a sentence and end after a complete thought.
+If nothing matches, return an empty list.
+
+For each part return the same fields as always:
+kind, start, end ("MM:SS" or "H:MM:SS"), language_spoken, speaker, what_is_said_bn, quality_score,
+overlay_title_bn (max 40 chars), hook_bn (max 28 chars, strictly from what is said), student_name (only if clearly
+said), seo_title (search phrases like স্পোকেন ইংলিশ ক্লাস, লাইভ ক্লাস, ছাত্রের ইংরেজি প্র্যাকটিস where true),
+description_bn (2-4 lines, no phone numbers or links), tags (8-15), hashtags (3-5).
+STRICT HONESTY: everything 100% true to what is said in that part. Respectful আপনি. Never use the word "ভাই".
+"""
+
+
+def find_segments(video: Path, duration: float, request: str = ""):
     from google import genai
     from google.genai import types
 
@@ -137,9 +158,12 @@ def find_segments(video: Path, duration: float):
         if f.state and f.state.name == "ACTIVE":
             break
         time.sleep(5)
-    prompt = PROMPT.format(max_n=CFG["max_segments_per_video"],
-                           short_min=CFG["short_min_seconds"], short_max=CFG["short_max_seconds"],
-                           long_min=CFG["long_min_seconds"], long_max=CFG["long_max_seconds"])
+    limits = dict(short_min=CFG["short_min_seconds"], short_max=CFG["short_max_seconds"],
+                  long_min=CFG["long_min_seconds"], long_max=CFG["long_max_seconds"])
+    if request:
+        prompt = REQUEST_PROMPT.format(request=request.replace('"', "'"), **limits)
+    else:
+        prompt = PROMPT.format(max_n=CFG["max_segments_per_video"], **limits)
     model = os.environ.get("GEMINI_MODEL") or CFG["gemini_model"]
     resp = None
     for attempt in range(4):
@@ -165,13 +189,13 @@ def find_segments(video: Path, duration: float):
         st, en = snap(to_seconds(s["start"]), min(to_seconds(s["end"]), duration), pauses)
         lo, hi = CFG[f"{kind}_min_seconds"], CFG[f"{kind}_max_seconds"]
         length = en - st
-        if s["quality_score"] < CFG["min_quality_score"] or length < lo * 0.75 or st < 0:
+        if (not request and s["quality_score"] < CFG["min_quality_score"]) or length < lo * 0.75 or st < 0:
             log(f"  skipped: {kind} {s['start']}-{s['end']} score {s['quality_score']}")
             continue
         if length > hi:
             en = st + hi
         out.append({**s, "kind": kind, "start_s": round(st, 2), "end_s": round(en, 2)})
-    out = verify_segments(client, model, audio, out)
+    out = verify_segments(client, model, audio, out, requested=bool(request))
     log(f"Gemini found {len(out)} good parts")
     for s in out:
         log(f"  [{s['kind']}] {s['start']}-{s['end']} ({s['language_spoken']}, {s['quality_score']}/10) {s['seo_title']}")
@@ -210,7 +234,7 @@ class Verify(BaseModel):
     problem_bn: str
 
 
-def verify_segments(client, model, audio: Path, segs):
+def verify_segments(client, model, audio: Path, segs, requested=False):
     """Second pass: Gemini re-listens to each clip alone and corrects or drops it."""
     from google.genai import types
     keep = []
@@ -234,7 +258,7 @@ def verify_segments(client, model, audio: Path, segs):
             continue
         finally:
             part.unlink(missing_ok=True)
-        if not v["keep"] or v["quality_score"] < CFG["min_quality_score"]:
+        if not requested and (not v["keep"] or v["quality_score"] < CFG["min_quality_score"]):
             log(f"  dropped after re-listening: {s['start']}-{s['end']} ({v['quality_score']}/10)")
             continue
         for k in ("what_is_said_bn", "overlay_title_bn", "hook_bn", "seo_title", "description_bn"):

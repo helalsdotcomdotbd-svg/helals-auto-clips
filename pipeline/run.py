@@ -97,7 +97,9 @@ def make_new(drive, state):
         tg.send_message(f"ℹ️ <b>{html.escape(v['name'])}</b> ক্লাসে ভালো কোনো অংশ পাওয়া যায়নি।")
     else:
         tg.send_message(f"🎓 <b>{html.escape(v['name'])}</b> থেকে {len(segments)}টি ভিডিও বানানো হয়েছে। "
-                        f"প্রতিটা দেখে বাটন চাপুন।")
+                        f"প্রতিটা দেখে বাটন চাপুন।\n\nনিজের পছন্দের কোনো অংশ চাইলে নিচের বাটন চাপুন।",
+                        markup=tg.more_button(v["id"]))
+    state.setdefault("sources", {})[v["id"]] = {"name": v["name"], "more_sent": True}
     stamp = time.strftime("%y%m%d%H%M")
     for i, seg in enumerate(segments, 1):
         cid = f"{stamp}{i:02d}"
@@ -110,6 +112,60 @@ def make_new(drive, state):
         state["clips"][cid] = c
         save(drive, state)
     src.unlink(missing_ok=True)
+
+
+def offer_more_buttons(state):
+    """One-time: classes processed before the ➕ button existed get the button now."""
+    sources = state.setdefault("sources", {})
+    for c in state["clips"].values():
+        sid = c.get("source_id")
+        if sid and sid not in sources:
+            sources[sid] = {"name": c.get("source_name", ""), "more_sent": False}
+    for sid, src in sources.items():
+        if not src.get("more_sent"):
+            tg.send_message(f"🎓 <b>{html.escape(src['name'])}</b> ক্লাস থেকে নিজের পছন্দের কোনো অংশ চাইলে "
+                            "নিচের বাটন চাপুন।", markup=tg.more_button(sid))
+            src["more_sent"] = True
+
+
+def do_requests(drive, state):
+    from analyze import find_segments
+    reqs = state.setdefault("requests", {})
+    for rid, r in list(reqs.items()):
+        if r["status"] != "ready":
+            continue
+        r["status"] = "working"
+        save(drive, state)
+        src = None
+        try:
+            src = drive.download(r["source_id"], WORK / "request_source.mp4")
+            dur, _, _ = probe(src)
+            segments = find_segments(src, dur, request=r["text"])
+            if not segments:
+                tg.send_message("🔍 আপনার বলা অংশটা এই ক্লাসে খুঁজে পাইনি। একটু অন্যভাবে লিখে আবার "
+                                "➕ বাটন চাপুন।", reply_to=r.get("prompt_id"))
+            stamp = time.strftime("%y%m%d%H%M")
+            for i, seg in enumerate(segments, 1):
+                cid = f"{stamp}r{i}"
+                c = {"seg": seg, "source_id": r["source_id"], "source_name": r["source_name"],
+                     "created": time.strftime("%Y-%m-%d"), "requested": r["text"]}
+                try:
+                    send_for_approval(cid, c, src, drive, note="🎯 আপনার চাওয়া অংশ")
+                except Exception as e:
+                    log(f"requested clip {cid} failed: {e}")
+                    c["status"] = ERROR
+                state["clips"][cid] = c
+            r["status"] = "done"
+        except Exception as e:
+            log(f"request {rid} failed: {e}")
+            r["status"] = "ready" if r.get("tries", 0) < 2 else "failed"
+            r["tries"] = r.get("tries", 0) + 1
+            if r["status"] == "failed":
+                tg.send_message(f"⚠️ অংশটা বানানো যায়নি ({html.escape(str(e))[:150]})। আবার ➕ বাটন চাপুন।")
+        finally:
+            if src:
+                src.unlink(missing_ok=True)
+        save(drive, state)
 
 
 def redo_edits(drive, state):
@@ -293,6 +349,18 @@ def read_telegram(drive, state):
             if str(cb["message"]["chat"]["id"]) != allowed:
                 continue
             action, _, cid = cb.get("data", "").partition(":")
+            if action == "mo":
+                src = state.setdefault("sources", {}).get(cid) or {}
+                tg.answer(cb["id"])
+                pid = tg.send_message(
+                    f"✍️ <b>{html.escape(src.get('name', 'এই ক্লাস'))}</b> থেকে কোন অংশটা চান? "
+                    "এই মেসেজের <b>Reply</b> দিয়ে নিজের ভাষায় লিখুন।\n"
+                    "যেমন: \"যে মহিলার সাথে ইংরেজিতে কথা বললাম, তার সবচেয়ে সুন্দর অংশ\" বা "
+                    "\"শেষের দিকে যে ছাত্র হাসতে হাসতে উত্তর দিল, সেটা Short বানাও\"",
+                    markup={"force_reply": True})
+                state.setdefault("requests", {})[str(pid)] = {"source_id": cid, "source_name": src.get("name", ""),
+                                                              "status": "await", "prompt_id": pid}
+                continue
             c = state["clips"].get(cid)
             if not c or c["status"] in (POSTED, CANCELLED):
                 tg.answer(cb["id"], "এই ভিডিওর কাজ আগেই শেষ হয়েছে")
@@ -335,6 +403,15 @@ def read_telegram(drive, state):
                                     + ("\n\n🗓 পোস্টের লাইন:\n" + "\n".join(lines) if lines else ""))
                 continue
             reply_to = (msg.get("reply_to_message") or {}).get("message_id")
+            reqs = state.setdefault("requests", {})
+            req = reqs.get(str(reply_to)) if reply_to else None
+            if not req and not any(c["status"] == AWAIT_EDIT for c in state["clips"].values()):
+                waiting = [r for r in reqs.values() if r["status"] == "await"]
+                req = waiting[-1] if waiting else None
+            if req and req["status"] == "await":
+                req["text"], req["status"] = text, "ready"
+                tg.send_message("👍 পেয়েছি। অংশটা খুঁজে এডিট করে কিছুক্ষণের মধ্যে পাঠাচ্ছি।", reply_to=msg["message_id"])
+                continue
             target = None
             for cid, c in state["clips"].items():
                 if c["status"] == AWAIT_EDIT and reply_to in (c.get("prompt_id"), c.get("msg_id")):
@@ -379,6 +456,8 @@ def main():
         busy = bool(pending_updates
                     or (tg.CHAT_ID and drive.list("drive_inbox", video_only=True))
                     or any(c["status"] == EDIT_REQ for c in state["clips"].values())
+                    or any(r["status"] == "ready" for r in state.get("requests", {}).values())
+                    or any(c.get("source_id") not in state.get("sources", {}) for c in state["clips"].values())
                     or (due_slot(state) and queue(state)))
         print(f"work={'true' if busy else 'false'}")
         with open(os.environ.get("GITHUB_OUTPUT", os.devnull), "a") as f:
@@ -389,8 +468,11 @@ def main():
     if not tg.CHAT_ID:
         log("Waiting for the teacher to press Start in the Telegram bot.")
         return
+    offer_more_buttons(state)
+    save(drive, state)
     publish_approved(drive, state)
     redo_edits(drive, state)
+    do_requests(drive, state)
     make_new(drive, state)
 
 
