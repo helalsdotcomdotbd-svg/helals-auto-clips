@@ -9,7 +9,7 @@
 python run.py            -> everything
 python run.py --check    -> only print whether there is work (used to skip the heavy setup)
 """
-import html, os, re, subprocess, sys, time
+import functools, html, os, re, subprocess, sys, time
 from pathlib import Path
 
 from common import CFG, WORK, log
@@ -173,8 +173,11 @@ def publish_approved(drive, state):
         local = drive.download(c["file_id"], WORK / f"pub_{cid}.mp4")
         links = c.setdefault("links", {})
         errors = []
-        for name, enabled, fn in (("YouTube", CFG["upload_to_youtube"], pub.youtube),
-                                  ("Facebook", CFG["upload_to_facebook"], pub.facebook)):
+        targets = [("YouTube", CFG["upload_to_youtube"], pub.youtube)]
+        for n, pid in enumerate(pub.page_ids()):
+            targets.append((f"Facebook{'' if n == 0 else ' ' + str(n + 1)}", CFG["upload_to_facebook"],
+                            functools.partial(pub.facebook, page=pid)))
+        for name, enabled, fn in targets:
             if not enabled or links.get(name):
                 continue
             try:

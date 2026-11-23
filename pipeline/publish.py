@@ -30,33 +30,36 @@ def youtube(video: Path, kind: str, title: str, description: str, tags):
     return f"https://youtube.com/shorts/{vid}" if kind == "short" else f"https://youtu.be/{vid}"
 
 
-def page_token(state: dict):
-    """FB_PAGE_TOKEN may be a (long-lived) user token or a page token. A page token made from a
+def page_token(state: dict, page: str):
+    """FB_PAGE_TOKEN is a long-lived user token (or a page token). A page token made from a
     long-lived user token never expires, so it is saved in the bot state and reused."""
-    page = os.environ.get("FB_PAGE_ID") or str(CFG.get("facebook_page_id", ""))
-    for tok in (state.get("fb_page_token"), os.environ.get("FB_PAGE_TOKEN")):
+    saved = state.setdefault("fb_page_tokens", {})
+    for tok in (saved.get(page), os.environ.get("FB_PAGE_TOKEN")):
         if not tok:
             continue
-        r = requests.get(f"{FB_API}/me/accounts", params={"fields": "id,name,access_token",
-                                                           "access_token": tok, "limit": 100}, timeout=60)
-        if r.ok:  # user token: pick the page
-            pages = r.json().get("data", [])
-            match = [p for p in pages if p["id"] == page] or (pages if not page else [])
-            if match:
-                state["fb_page_token"], state["fb_page_id"] = match[0]["access_token"], match[0]["id"]
-                return match[0]["id"], match[0]["access_token"]
+        r = requests.get(f"{FB_API}/{page}", params={"fields": "access_token", "access_token": tok}, timeout=60)
+        if r.ok and r.json().get("access_token"):
+            saved[page] = r.json()["access_token"]
+            return saved[page]
         r = requests.get(f"{FB_API}/me", params={"fields": "id", "access_token": tok}, timeout=60)
-        if r.ok and (not page or r.json().get("id") == page):  # already a page token
-            state["fb_page_token"], state["fb_page_id"] = tok, r.json()["id"]
-            return r.json()["id"], tok
-    raise RuntimeError("Facebook token not valid any more: make a new FB_PAGE_TOKEN")
+        if r.ok and r.json().get("id") == page:  # already this page's token
+            saved[page] = tok
+            return tok
+    raise RuntimeError(f"Facebook token not valid for page {page}: make a new FB_PAGE_TOKEN")
+
+
+def page_ids():
+    ids = CFG.get("facebook_page_ids") or []
+    if os.environ.get("FB_PAGE_ID"):
+        ids = [i.strip() for i in os.environ["FB_PAGE_ID"].split(",") if i.strip()]
+    return ids
 
 
 FB_STATE = {}
 
 
-def facebook(video: Path, kind: str, title: str, description: str, tags=None):
-    page, token = page_token(FB_STATE)
+def facebook(video: Path, kind: str, title: str, description: str, tags=None, page: str = ""):
+    token = page_token(FB_STATE, page)
     if kind == "short":
         r = requests.post(f"{FB_API}/{page}/video_reels",
                           data={"upload_phase": "start", "access_token": token}, timeout=60)

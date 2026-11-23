@@ -10,7 +10,7 @@ Runs on GitHub Actions every hour. No computer needed. Approval happens in Teleg
 
 State (Telegram offset, clip statuses) lives in Drive `HELAL Auto Clips/bot_state.json`.
 
-Repository secrets (or one JSON secret `APP_SECRETS` holding all of them): `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REFRESH_TOKEN` (Drive + YouTube upload, from `tools/get_google_token.py`; enable Drive and YouTube Data APIs and set the OAuth app to "In production"), `GEMINI_API_KEY`, `FB_PAGE_ID`, `FB_PAGE_TOKEN`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`.
+Repository secrets (or one JSON secret `APP_SECRETS` holding all of them): `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REFRESH_TOKEN` (Drive + YouTube upload, from `tools/get_google_token.py`; enable Drive and YouTube Data APIs and set the OAuth app to "In production"), `GEMINI_API_KEY`, `FB_PAGE_TOKEN` (long-lived user token; pages are in config `facebook_page_ids`), `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`.
 
 Settings: `pipeline/config.json`. Prompt and honesty/SEO rules: `pipeline/analyze.py`.
 Run by hand: Actions > "Class clips" > Run workflow.

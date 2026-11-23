@@ -37,5 +37,9 @@
   ],
   "upload_to_youtube": true,
   "youtube_privacy": "public",
-  "upload_to_facebook": true
+  "upload_to_facebook": true,
+  "facebook_page_ids": [
+    "762856780236227",
+    "1191472720726271"
+  ]
 }
