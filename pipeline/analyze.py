@@ -170,10 +170,81 @@ def find_segments(video: Path, duration: float):
         if length > hi:
             en = st + hi
         out.append({**s, "kind": kind, "start_s": round(st, 2), "end_s": round(en, 2)})
+    out = verify_segments(client, model, audio, out)
     log(f"Gemini found {len(out)} good parts")
     for s in out:
         log(f"  [{s['kind']}] {s['start']}-{s['end']} ({s['language_spoken']}, {s['quality_score']}/10) {s['seo_title']}")
     return out
+
+
+VERIFY_PROMPT = """You are checking ONE clip cut from a class of HELAL'S English Centre before it is posted.
+The attached audio is exactly this clip. Listen to ALL of it carefully (Bangla, English or mixed).
+The texts written for it:
+{seg}
+
+1. Is this part really good for the audience (Bangladeshi expatriates learning spoken English) and does it make
+   sense on its own? Social proof (real students speaking in a live class, friendly corrections, laughter,
+   testimonials) is good. Silence, admin talk, connection problems, unclear audio are not.
+2. Is every text 100% true to what is actually said and happens? Check especially: is English really spoken
+   when the text says so, is it really a student speaking, are names/numbers/countries really said.
+   Never use the word "ভাই". Phone numbers stay out of the description.
+Return:
+- keep: false if the clip is not worth posting or makes no sense alone
+- quality_score: 1-10 after listening
+- what_is_said_bn: accurate 1-3 Bangla sentences
+- overlay_title_bn, hook_bn, seo_title, description_bn: the corrected text (repeat the same text if it is already
+  correct; keep the same length limits, SEO style and honesty rules)
+- problem_bn: one short Bangla sentence about what you corrected, or "" if nothing
+"""
+
+
+class Verify(BaseModel):
+    keep: bool
+    quality_score: int
+    what_is_said_bn: str
+    overlay_title_bn: str
+    hook_bn: str
+    seo_title: str
+    description_bn: str
+    problem_bn: str
+
+
+def verify_segments(client, model, audio: Path, segs):
+    """Second pass: Gemini re-listens to each clip alone and corrects or drops it."""
+    from google.genai import types
+    keep = []
+    for i, s in enumerate(segs):
+        part = audio.with_name(f"verify_{i}.mp3")
+        try:
+            subprocess.run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-ss", str(s["start_s"]),
+                            "-to", str(s["end_s"]), "-i", str(audio), "-c", "copy", str(part)], check=True)
+            texts = {k: s.get(k) for k in ("kind", "language_spoken", "speaker", "what_is_said_bn",
+                                           "overlay_title_bn", "hook_bn", "seo_title", "description_bn")}
+            resp = client.models.generate_content(
+                model=model,
+                contents=[types.Part.from_bytes(data=part.read_bytes(), mime_type="audio/mp3"),
+                          VERIFY_PROMPT.format(seg=json.dumps(texts, ensure_ascii=False, indent=1))],
+                config=types.GenerateContentConfig(response_mime_type="application/json",
+                                                   response_schema=Verify, temperature=0.1))
+            v = json.loads(resp.text)
+        except Exception as e:
+            log(f"  verify failed for part {i + 1} ({e}); keeping first answer")
+            keep.append(s)
+            continue
+        finally:
+            part.unlink(missing_ok=True)
+        if not v["keep"] or v["quality_score"] < CFG["min_quality_score"]:
+            log(f"  dropped after re-listening: {s['start']}-{s['end']} ({v['quality_score']}/10)")
+            continue
+        for k in ("what_is_said_bn", "overlay_title_bn", "hook_bn", "seo_title", "description_bn"):
+            if v.get(k):
+                s[k] = v[k]
+        s["quality_score"] = v["quality_score"]
+        if v.get("problem_bn"):
+            log(f"  corrected part {i + 1}: {v['problem_bn']}")
+        keep.append(s)
+        time.sleep(4)  # stay inside free-tier rate limits
+    return keep
 
 
 EDIT_PROMPT = """You help the teacher of HELAL'S English Centre fix a video clip that was cut from a class recording.
