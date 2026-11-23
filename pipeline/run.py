@@ -156,13 +156,82 @@ def redo_edits(drive, state):
         p.unlink(missing_ok=True)
 
 
+
+# ---------- daily posting schedule ----------
+BD = __import__("datetime").timezone(__import__("datetime").timedelta(hours=6))
+BN_DIGITS = str.maketrans("0123456789", "০১২৩৪৫৬৭৮৯")
+
+
+def _slots(day):
+    import datetime as dt
+    out = []
+    for t in CFG.get("post_times_bd", ["21:00"]):
+        h, m = map(int, t.split(":"))
+        out.append(dt.datetime(day.year, day.month, day.day, h, m, tzinfo=BD))
+    return sorted(out)
+
+
+def due_slot(state):
+    """The latest posting time that has passed and was not used yet, else None."""
+    import datetime as dt
+    now = dt.datetime.now(BD)
+    last = state.get("last_slot", "")
+    passed = [t for t in _slots(now) if t <= now]
+    if passed and passed[-1].strftime("%Y-%m-%d %H:%M") > last and now - passed[-1] < dt.timedelta(hours=2):
+        return passed[-1]
+    return None
+
+
+def next_slots(state, n):
+    """The next n posting times (as text in Bangla) for a queue of n videos."""
+    import datetime as dt
+    now = dt.datetime.now(BD)
+    times, day = [], now
+    due = due_slot(state)
+    if due:
+        times.append(due)
+    while len(times) < n:
+        times += [t for t in _slots(day) if t > now and t not in times]
+        day += dt.timedelta(days=1)
+    return times[:n]
+
+
+def bn_time(t):
+    import datetime as dt
+    today = dt.datetime.now(BD).date()
+    day = "আজ" if t.date() == today else "কাল" if t.date() == today + dt.timedelta(days=1) else t.strftime("%d/%m")
+    h = t.hour % 12 or 12
+    part = "দুপুর" if 12 <= t.hour < 16 else "বিকেল" if 16 <= t.hour < 18 else "সন্ধ্যা" if 18 <= t.hour < 20 \
+        else "রাত" if t.hour >= 20 or t.hour < 5 else "সকাল"
+    return f"{day} {part} {h}টা{'' if t.minute == 0 else ':' + str(t.minute).zfill(2)}".translate(BN_DIGITS)
+
+
+def queue(state):
+    return sorted([(cid, c) for cid, c in state["clips"].items() if c["status"] == APPROVED],
+                  key=lambda x: x[1].get("approved_at", 0))
+
+
+def pick_for_slot(state, slot):
+    q = queue(state)
+    if not q:
+        return []
+    want = "short" if slot.hour < 18 else "long"
+    pref = [x for x in q if x[1]["seg"]["kind"] == want]
+    return [(pref or q)[0]]
+
+
 # ---------- publishing ----------
 def publish_approved(drive, state):
     import publish as pub
     pub.FB_STATE = state
-    for cid, c in list(state["clips"].items()):
-        if c["status"] != APPROVED:
-            continue
+    slot = due_slot(state)
+    if not slot:
+        return
+    todo = pick_for_slot(state, slot)
+    if not todo:
+        return
+    state["last_slot"] = slot.strftime("%Y-%m-%d %H:%M")
+    for cid, c in todo:
         s = c["seg"]
         tags = list(dict.fromkeys(s["tags"] + CFG["base_tags"]))
         while tags and len(",".join(tags)) > 480:
@@ -230,8 +299,12 @@ def read_telegram(drive, state):
                 continue
             if action == "ap":
                 c["status"] = APPROVED
-                tg.answer(cb["id"], "আপলোড হচ্ছে...")
-                tg.edit_caption(c["msg_id"], caption(c, "⏳ Approve করা হয়েছে, আপলোড হচ্ছে..."))
+                c["approved_at"] = time.time()
+                pos = len(queue(state))
+                when = bn_time(next_slots(state, pos)[-1])
+                tg.answer(cb["id"], f"লাইনে রাখা হলো, পোস্ট হবে {when}")
+                tg.edit_caption(c["msg_id"], caption(c, f"✅ Approve হয়েছে · লাইনে {pos} নম্বর · "
+                                                        f"পোস্ট হবে আনুমানিক {when}".translate(BN_DIGITS)))
             elif action == "cx":
                 c["status"] = CANCELLED
                 tg.answer(cb["id"], "বাদ দেওয়া হলো")
@@ -255,7 +328,11 @@ def read_telegram(drive, state):
                     counts = {}
                     for c in state["clips"].values():
                         counts[c["status"]] = counts.get(c["status"], 0) + 1
-                    tg.send_message("📊 " + ", ".join(f"{k}: {v}" for k, v in counts.items()) or "কিছু নেই")
+                    q = queue(state)
+                    lines = [f"{i + 1}. {bn_time(t)} · {html.escape(c['seg']['seo_title'][:60])}"
+                             for i, ((_, c), t) in enumerate(zip(q, next_slots(state, len(q))))]
+                    tg.send_message("📊 " + (", ".join(f"{k}: {v}" for k, v in counts.items()) or "কিছু নেই")
+                                    + ("\n\n🗓 পোস্টের লাইন:\n" + "\n".join(lines) if lines else ""))
                 continue
             reply_to = (msg.get("reply_to_message") or {}).get("message_id")
             target = None
@@ -301,7 +378,8 @@ def main():
         log(f"Telegram updates waiting: {len(pending_updates)}")
         busy = bool(pending_updates
                     or (tg.CHAT_ID and drive.list("drive_inbox", video_only=True))
-                    or any(c["status"] in (APPROVED, EDIT_REQ) for c in state["clips"].values()))
+                    or any(c["status"] == EDIT_REQ for c in state["clips"].values())
+                    or (due_slot(state) and queue(state)))
         print(f"work={'true' if busy else 'false'}")
         with open(os.environ.get("GITHUB_OUTPUT", os.devnull), "a") as f:
             f.write(f"work={'true' if busy else 'false'}\n")
