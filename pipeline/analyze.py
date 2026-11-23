@@ -149,6 +149,24 @@ STRICT HONESTY: everything 100% true to what is said in that part. Respectful рж
 """
 
 
+TICK = None  # set by run.py: handles Telegram button presses while Gemini is busy
+
+
+def _wait(seconds):
+    """Sleep, but answer Telegram presses every ~20 s so the teacher never waits for a long job."""
+    end = time.time() + seconds
+    while True:
+        if TICK:
+            try:
+                TICK()
+            except Exception as e:
+                print(f"telegram tick failed: {e}", flush=True)
+        left = end - time.time()
+        if left <= 0:
+            return
+        time.sleep(min(20, left))
+
+
 def find_segments(video: Path, duration: float, request: str = ""):
     from google import genai
     from google.genai import types
@@ -174,7 +192,7 @@ def find_segments(video: Path, duration: float, request: str = ""):
             f = client.files.get(name=f.name)
             if f.state and f.state.name == "ACTIVE":
                 break
-            time.sleep(5)
+            _wait(5)
         if request:
             prompt = REQUEST_PROMPT.format(request=request.replace('"', "'"), **limits)
         else:
@@ -195,7 +213,7 @@ def find_segments(video: Path, duration: float, request: str = ""):
                 break
             except Exception as e:
                 log(f"Gemini error ({m}, try {attempt + 1}): {str(e)[:160]}")
-                time.sleep(45 * (attempt + 1))
+                _wait(45 * (attempt + 1))
         try:
             client.files.delete(name=f.name)
         except Exception:
@@ -210,7 +228,7 @@ def find_segments(video: Path, duration: float, request: str = ""):
             seg["_en"] = min(to_seconds(seg["end"]) + off, off + length)
             found.append(seg)
         if n < len(starts):
-            time.sleep(30)  # free tier: stay under the tokens-per-minute limit
+            _wait(30)  # free tier: stay under the tokens-per-minute limit
     if failed == len(starts):
         raise RuntimeError("Gemini did not answer (busy or daily free limit reached)")
     if failed:
@@ -310,7 +328,7 @@ def verify_segments(client, model, audio: Path, segs, requested=False):
         if v.get("problem_bn"):
             log(f"  corrected part {i + 1}: {v['problem_bn']}")
         keep.append(s)
-        time.sleep(4)  # stay inside free-tier rate limits
+        _wait(4)  # stay inside free-tier rate limits
     return keep
 
 

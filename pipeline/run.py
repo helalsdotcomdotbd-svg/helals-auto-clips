@@ -498,6 +498,18 @@ def main():
             f.write(f"work={'true' if busy else 'false'}\n")
         return
 
+    import analyze
+
+    def tick(last=[0.0]):
+        if time.time() - last[0] < 15:
+            return
+        last[0] = time.time()
+        before = state.get("tg_offset")
+        read_telegram(drive, state)
+        if state.get("tg_offset") != before:
+            save(drive, state)
+    analyze.TICK = tick
+
     read_telegram(drive, state)
     if not tg.CHAT_ID:
         log("Waiting for the teacher to press Start in the Telegram bot.")
