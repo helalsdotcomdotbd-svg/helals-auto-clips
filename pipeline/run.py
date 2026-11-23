@@ -200,10 +200,18 @@ def publish_approved(drive, state):
 
 # ---------- reading Telegram ----------
 def read_telegram(drive, state):
-    allowed = str(tg.chat_id())
     updates = tg.get_updates(state.get("tg_offset", 0))
     for u in updates:
         state["tg_offset"] = u["update_id"] + 1
+        m = u.get("message") or {}
+        if not tg.CHAT_ID and m.get("chat", {}).get("type") == "private" and m.get("text", "").startswith("/start"):
+            # first person to press Start becomes the owner; nobody else is ever accepted
+            tg.CHAT_ID = state["chat_id"] = str(m["chat"]["id"])
+            tg.send_message("✅ HELAL Clips বট চালু হয়েছে। নতুন ভিডিও তৈরি হলে এখানে অনুমোদনের জন্য আসবে।")
+            continue
+        if not tg.CHAT_ID:
+            continue
+        allowed = str(tg.CHAT_ID)
         cb = u.get("callback_query")
         msg = u.get("message")
         if cb:
@@ -274,17 +282,23 @@ def main():
     _STATE_ID, state = drive.read_state()
     state.setdefault("clips", {})
     state.setdefault("tg_offset", 0)
+    if not tg.CHAT_ID and state.get("chat_id"):
+        tg.CHAT_ID = state["chat_id"]
 
     if "--check" in sys.argv:
         pending_updates = tg.get_updates(state["tg_offset"])
-        busy = (pending_updates or drive.list("drive_inbox", video_only=True)
-                or any(c["status"] in (APPROVED, EDIT_REQ) for c in state["clips"].values()))
+        busy = bool(pending_updates
+                    or (tg.CHAT_ID and drive.list("drive_inbox", video_only=True))
+                    or any(c["status"] in (APPROVED, EDIT_REQ) for c in state["clips"].values()))
         print(f"work={'true' if busy else 'false'}")
         with open(os.environ.get("GITHUB_OUTPUT", os.devnull), "a") as f:
             f.write(f"work={'true' if busy else 'false'}\n")
         return
 
     read_telegram(drive, state)
+    if not tg.CHAT_ID:
+        log("Waiting for the teacher to press Start in the Telegram bot.")
+        return
     publish_approved(drive, state)
     redo_edits(drive, state)
     make_new(drive, state)

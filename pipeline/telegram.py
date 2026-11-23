@@ -18,8 +18,13 @@ def _call(method, files=None, timeout=60, **params):
     return body["result"]
 
 
+CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "")
+
+
 def chat_id():
-    return os.environ["TELEGRAM_CHAT_ID"]
+    if not CHAT_ID:
+        raise RuntimeError("Telegram chat not linked yet: send /start to the bot")
+    return CHAT_ID
 
 
 def buttons(cid):
