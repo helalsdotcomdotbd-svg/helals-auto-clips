@@ -208,8 +208,10 @@ def read_telegram(drive, state):
     for u in updates:
         state["tg_offset"] = u["update_id"] + 1
         m = u.get("message") or {}
-        if not tg.CHAT_ID and m.get("chat", {}).get("type") == "private" and m.get("text", "").startswith("/start"):
-            # first person to press Start becomes the owner; nobody else is ever accepted
+        log(f"Update {u['update_id']}: {[k for k in u if k != 'update_id']} chat={m.get('chat', {}).get('type')} "
+            f"text={(m.get('text') or '')[:12]!r}")
+        if not tg.CHAT_ID and m.get("chat", {}).get("type") == "private":
+            # first person to write to the bot in private becomes the owner; nobody else is ever accepted
             tg.CHAT_ID = state["chat_id"] = str(m["chat"]["id"])
             tg.send_message("✅ HELAL Clips বট চালু হয়েছে। নতুন ভিডিও তৈরি হলে এখানে অনুমোদনের জন্য আসবে।")
             continue
