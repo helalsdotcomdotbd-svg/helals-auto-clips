@@ -13,12 +13,15 @@
   "long_max_seconds": 1200,
   "gemini_model": "gemini-2.5-flash",
   "video_zoom": 1.25,
-  "font_name": "Hind Siliguri",
+  "font_name": "Noto Sans Bengali",
   "colors": {
     "background": "#143F24",
+    "brand_green": "#1A5F32",
     "text": "#FFFFFF",
-    "accent": "#C8A340",
-    "cta_box": "#307A37"
+    "accent": "#F4C64D",
+    "cta_box": "#F4C64D",
+    "cta_text": "#143F24",
+    "hook_box": "#143F24"
   },
   "call_to_action": "ফ্রি ক্লাসে যোগ দিতে WhatsApp করুন: +880 1305-447163",
   "description_footer": "প্রবাসীদের জন্য ফ্রি ইংলিশ ক্লাস: প্রতি শুক্রবার, বাংলাদেশ সময় রাত ৮টা ও রাত ১২টা।\nযোগ দিতে WhatsApp করুন: +880 1305-447163\nhttps://wa.me/8801305447163\nওয়েবসাইট: helals.com.bd\n\nগ্রামার ছাড়া, মুখে মুখে প্র্যাকটিস করে সহজ ইংরেজি শিখুন। ইনশাআল্লাহ আপনিও পারবেন।",
@@ -53,5 +56,6 @@
     "+880 1305-447163"
   ],
   "end_card_seconds": 3,
-  "hook_seconds": 3
+  "hook_seconds": 3,
+  "brand_system": "System B (B-1.4): Noto Sans Bengali, Deep Green bg, gold only for accent bar + CTA pill, reverse logo top-left; WhatsApp stays the System A number by founder's decision 2026-11-23"
 }

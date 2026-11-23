@@ -6,12 +6,12 @@ from common import CFG, ROOT
 
 W, H = 1080, 1920
 FONTS = ROOT / "assets" / "fonts"
-LOGO = ROOT / "assets" / "logo-reverse.png"
+LOGO = ROOT / "assets" / "logo-b-reverse.png"  # System B reverse logo (for Deep Green)
 
 
-def ass_color(hex_rgb):
+def ass_color(hex_rgb, alpha="00"):
     h = hex_rgb.lstrip("#")
-    return f"&H00{h[4:6]}{h[2:4]}{h[0:2]}".upper()
+    return f"&H{alpha}{h[4:6]}{h[2:4]}{h[0:2]}".upper()
 
 
 def ts(t):
@@ -61,7 +61,7 @@ def layout():
     zoom = float(CFG.get("video_zoom", 1.0))
     bw = W - 2 * 64
     bh = int(bw * 9 / 16 * zoom) // 2 * 2
-    top = 700
+    top = 760
     return bw, bh, top
 
 
@@ -69,6 +69,7 @@ def write_ass(path: Path, title: str, duration: float, hook: str = ""):
     font = CFG["font_name"]
     c = CFG["colors"]
     white, gold, pill = ass_color(c["text"]), ass_color(c["accent"]), ass_color(c["cta_box"])
+    ctat, hookbox = ass_color(c.get("cta_text", "#143F24")), ass_color(c.get("hook_box", c["background"]), "30")
     bw, bh, top = layout()
     head = f"""[Script Info]
 ScriptType: v4.00+
@@ -78,11 +79,11 @@ WrapStyle: 2
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Title,{font},84,{white},{white},&H00000000,&H00000000,1,0,0,0,100,100,0,0,1,0,0,8,64,64,320,1
-Style: CTA,{font},50,{white},{white},{pill},{pill},1,0,0,0,100,100,0,0,3,22,0,2,64,64,170,1
+Style: Title,{font},80,{white},{white},&H00000000,&H00000000,1,0,0,0,100,100,0,0,1,0,0,8,72,72,430,1
+Style: CTA,{font},44,{ctat},{ctat},{pill},{pill},1,0,0,0,100,100,0,0,3,24,0,2,72,72,280,1
 Style: Deco,{font},10,{gold},{gold},&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1
-Style: Hook,{font},92,{white},{white},{pill},{pill},1,0,0,0,100,100,0,0,3,28,0,5,40,40,0,1
-Style: End,{font},96,{white},{white},&H00000000,&H00000000,1,0,0,0,100,100,0,0,1,0,0,5,0,0,0,1
+Style: Hook,{font},88,{white},{white},{hookbox},{hookbox},1,0,0,0,100,100,0,0,3,28,0,5,40,40,0,1
+Style: End,{font},88,{white},{white},&H00000000,&H00000000,1,0,0,0,100,100,0,0,1,0,0,5,0,0,0,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -117,8 +118,8 @@ def render_short(video: Path, start: float, end: float, title: str, out_file: Pa
         f"[0:v]scale={int(bw * zoom)}:{bh}:force_original_aspect_ratio=increase,crop={bw}:{bh},setsar=1,format=yuva420p[fg0];"
         f"[fg0][mask]alphamerge[fg];"
         f"[bg][fg]overlay=(W-w)/2:{top}:shortest=1[v1];"
-        f"[1:v]scale=440:-1[lg];[v1][lg]overlay=(W-w)/2:120[v2];"
-        f"[v2]ass='{ff_path(ass_file)}':fontsdir='{ff_path(FONTS)}'[v]"
+        f"[v1]ass='{ff_path(ass_file)}':fontsdir='{ff_path(FONTS)}'[v2];"
+        f"[1:v]scale=440:-1[lg];[v2][lg]overlay=50:250[v]"
     )
     cmd = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
            "-ss", f"{start:.2f}", "-to", f"{end:.2f}", "-i", str(video), "-i", str(LOGO),
@@ -140,6 +141,7 @@ def write_ass_long(path: Path, title: str, duration: float, hook: str = ""):
     c = CFG["colors"]
     white, gold = ass_color(c["text"]), ass_color(c["accent"])
     deep, pill = ass_color(c["background"]), ass_color(c["cta_box"])
+    ctat, hookbox = ass_color(c.get("cta_text", "#143F24")), ass_color(c.get("hook_box", c["background"]), "30")
     head = f"""[Script Info]
 ScriptType: v4.00+
 PlayResX: {LW}
@@ -149,8 +151,8 @@ WrapStyle: 2
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: Lower,{font},60,{white},{white},{deep},{deep},1,0,0,0,100,100,0,0,3,26,0,1,80,80,90,1
-Style: CTA,{font},48,{white},{white},{pill},{pill},1,0,0,0,100,100,0,0,3,22,0,2,80,80,70,1
-Style: Hook,{font},96,{white},{white},{pill},{pill},1,0,0,0,100,100,0,0,3,30,0,5,80,80,0,1
+Style: CTA,{font},44,{ctat},{ctat},{pill},{pill},1,0,0,0,100,100,0,0,3,22,0,2,80,80,70,1
+Style: Hook,{font},88,{white},{white},{hookbox},{hookbox},1,0,0,0,100,100,0,0,3,30,0,5,80,80,0,1
 Style: End,{font},90,{white},{white},&H00000000,&H00000000,1,0,0,0,100,100,0,0,1,0,0,5,0,0,0,1
 
 [Events]
@@ -178,10 +180,10 @@ def render_long(video: Path, start: float, end: float, title: str, out_file: Pat
     graph = (
         f"[0:v]scale={LW}:{LH}:force_original_aspect_ratio=decrease,"
         f"pad={LW}:{LH}:(ow-iw)/2:(oh-ih)/2:color=0x{bg},setsar=1[base];"
-        f"[1:v]scale=300:-1[lg];"
-        f"[base]drawbox=x={LW - 300 - 40 - 36}:y=28:w={300 + 36}:h=126:color=0x{bg}@0.92:t=fill[b2];"
-        f"[b2][lg]overlay={LW - 300 - 40 - 18}:46[v1];"
-        f"[v1]ass='{ff_path(ass_file)}':fontsdir='{ff_path(FONTS)}'[v]"
+        f"[base]ass='{ff_path(ass_file)}':fontsdir='{ff_path(FONTS)}'[b1];"
+        f"[1:v]scale=360:-1[lg];"
+        f"[b1]drawbox=x=40:y=32:w=380:h=124:color=0x{bg}@0.92:t=fill[b2];"
+        f"[b2][lg]overlay=50:40[v]"
     )
     cmd = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
            "-ss", f"{start:.2f}", "-to", f"{end:.2f}", "-i", str(video), "-i", str(LOGO),
