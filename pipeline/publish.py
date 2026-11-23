@@ -12,6 +12,9 @@ from common import CFG, google_creds
 FB_API = "https://graph.facebook.com/v21.0"
 
 
+LAST_YT = {"privacy": ""}
+
+
 def youtube(video: Path, kind: str, title: str, description: str, tags):
     yt = build("youtube", "v3", credentials=google_creds(), cache_discovery=False)
     if kind == "short" and "#shorts" not in title.lower():
@@ -27,6 +30,12 @@ def youtube(video: Path, kind: str, title: str, description: str, tags):
     while resp is None:
         _, resp = req.next_chunk()
     vid = resp["id"]
+    LAST_YT["privacy"] = ""
+    try:  # unaudited Google projects get uploads locked to Private: find out, so the teacher can be told
+        st = yt.videos().list(part="status", id=vid).execute()["items"][0]["status"]
+        LAST_YT["privacy"] = st.get("privacyStatus", "")
+    except Exception:
+        pass
     return f"https://youtube.com/shorts/{vid}" if kind == "short" else f"https://youtu.be/{vid}"
 
 
@@ -58,7 +67,8 @@ def page_ids():
 FB_STATE = {}
 
 
-def facebook(video: Path, kind: str, title: str, description: str, tags=None, page: str = ""):
+def facebook(video: Path, kind: str, title: str, description: str, tags=None, page: str = "", publish_at: int = 0):
+    """publish_at (unix time, 0 = now): Facebook publishes the post itself at that time."""
     token = page_token(FB_STATE, page)
     if kind == "short":
         r = requests.post(f"{FB_API}/{page}/video_reels",
@@ -71,14 +81,43 @@ def facebook(video: Path, kind: str, title: str, description: str, tags=None, pa
                                        "file_size": str(video.stat().st_size)}, data=f, timeout=900)
         r.raise_for_status()
         r = requests.post(f"{FB_API}/{page}/video_reels",
-                          data={"upload_phase": "finish", "video_id": video_id, "video_state": "PUBLISHED",
+                          data={"upload_phase": "finish", "video_id": video_id,
+                                "video_state": "SCHEDULED" if publish_at else "PUBLISHED",
+                                **({"scheduled_publish_time": publish_at} if publish_at else {}),
                                 "description": title + "\n\n" + description, "access_token": token}, timeout=60)
         r.raise_for_status()
         return f"https://facebook.com/reel/{video_id}"
     # long landscape video
     with open(video, "rb") as f:
         r = requests.post(f"https://graph-video.facebook.com/v21.0/{page}/videos",
-                          data={"title": title, "description": description, "access_token": token},
+                          data={"title": title, "description": description, "access_token": token,
+                                **({"published": "false", "scheduled_publish_time": publish_at} if publish_at else {})},
                           files={"source": (video.name, f, "video/mp4")}, timeout=3600)
     r.raise_for_status()
     return f"https://facebook.com/{page}/videos/{r.json()['id']}"
+
+
+def youtube_views(video_ids):
+    """{video_id: views} for our YouTube videos (used by the weekly report)."""
+    if not video_ids:
+        return {}
+    yt = build("youtube", "v3", credentials=google_creds(), cache_discovery=False)
+    out = {}
+    ids = list(video_ids)
+    for i in range(0, len(ids), 50):
+        r = yt.videos().list(part="statistics", id=",".join(ids[i:i + 50])).execute()
+        for it in r.get("items", []):
+            out[it["id"]] = int(it.get("statistics", {}).get("viewCount", 0))
+    return out
+
+
+def facebook_views(page, video_id):
+    """Views of one Facebook video/reel, or None if Facebook does not tell."""
+    try:
+        token = page_token(FB_STATE, page)
+        r = requests.get(f"{FB_API}/{video_id}/video_insights",
+                         params={"metric": "total_video_views", "access_token": token}, timeout=60)
+        data = r.json().get("data") or []
+        return int(data[0]["values"][0]["value"]) if data else None
+    except Exception:
+        return None

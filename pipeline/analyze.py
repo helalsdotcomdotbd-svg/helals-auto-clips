@@ -395,3 +395,72 @@ def parse_edit(seg: dict, instruction: str) -> dict:
         config=types.GenerateContentConfig(response_mime_type="application/json",
                                            response_schema=Edit, temperature=0.2))
     return json.loads(resp.text)
+
+
+# ---------- proofreading (spelling / grammar) before anything reaches Telegram ----------
+PROOF_PROMPT = """You are a careful professional proofreader for HELAL'S English Centre (Bangla + English).
+These texts will be shown on a video and posted on YouTube/Facebook:
+{seg}
+
+1. Fix EVERY spelling, grammar and punctuation mistake in Bangla and English: wrong Bangla spelling (ি/ী, ু/ূ,
+   ন/ণ, স/শ/ষ, conjuncts, হসন্ত), wrong English spelling or grammar, extra/missing spaces, broken words,
+   mixed-up scripts, double punctuation. Use standard Bangla (Bangla Academy) spelling.
+2. Do NOT change the meaning, facts, names or tone. Do not make texts longer. Keep "{brand}" exactly.
+   Never use the word "ভাই". No phone numbers in the description.
+3. tags and hashtags: fix spelling only, keep the same items (hashtags keep their # and have no spaces).
+4. Also write for a SECOND Facebook page (same facts, honest, same style, different wording so the two posts
+   do not look copied): title_alt_bn (a different natural title, same length) and caption_alt_bn
+   (the description reworded, different first sentence).
+Return the corrected fields, plus changes_bn: a very short Bangla list of what you fixed, or "" if nothing.
+"""
+
+
+class Proof(BaseModel):
+    overlay_title_bn: str
+    hook_bn: str
+    seo_title: str
+    description_bn: str
+    tags: List[str]
+    hashtags: List[str]
+    title_alt_bn: str
+    caption_alt_bn: str
+    changes_bn: str
+
+
+def proofread(seg: dict) -> str:
+    """Corrects the texts of one clip in place. Uses the light models so the main quota is kept for
+    listening. Returns a short Bangla note of what was fixed ("" if nothing or if it could not run)."""
+    from google import genai
+    from google.genai import types
+    client = genai.Client(api_key=os.environ["GEMINI_API_KEY"], http_options=types.HttpOptions(api_version="v1beta"))
+    fields = ("overlay_title_bn", "hook_bn", "seo_title", "description_bn", "tags", "hashtags")
+    texts = {k: seg.get(k) for k in fields}
+    prompt = PROOF_PROMPT.format(seg=json.dumps(texts, ensure_ascii=False, indent=1), brand="HELAL'S English Centre")
+    models = CFG.get("proofread_models") or [CFG["gemini_model"]]
+    for m in [x for x in dict.fromkeys(models + [CFG["gemini_model"]]) if x not in DEAD]:
+        try:
+            resp = client.models.generate_content(
+                model=m, contents=prompt,
+                config=types.GenerateContentConfig(response_mime_type="application/json",
+                                                   response_schema=Proof, temperature=0.1))
+            p = json.loads(resp.text)
+        except Exception as e:
+            if "NOT_FOUND" in str(e)[:80]:
+                DEAD.add(m)
+            log(f"  proofread with {m} failed: {str(e)[:120]}")
+            continue
+        for k in fields:
+            v = p.get(k)
+            if v and (not isinstance(v, list) or len(v) >= len(seg.get(k) or []) - 2):
+                seg[k] = v
+        seg["hashtags"] = [h if h.startswith("#") else "#" + h for h in (h.replace(" ", "") for h in seg["hashtags"])]
+        for k in ("title_alt_bn", "caption_alt_bn"):
+            if p.get(k):
+                seg[k] = p[k]
+        seg["proofread"] = True
+        note = (p.get("changes_bn") or "").strip()
+        if note:
+            log(f"  proofread fixed: {note[:150]}")
+        return note
+    seg["proofread"] = False
+    return ""

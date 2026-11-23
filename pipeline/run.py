@@ -63,6 +63,34 @@ def caption(c, note=""):
     return text
 
 
+# ---------- alerts ----------
+STATE = {}
+
+
+def alert(key, text, every_h=6):
+    """Tell the teacher about a problem on Telegram right away (the same problem at most once per every_h)."""
+    sent = STATE.setdefault("alerts", {})
+    if time.time() - sent.get(key, 0) < every_h * 3600:
+        return
+    try:
+        tg.send_message("⚠️ " + text)
+        sent[key] = time.time()
+    except Exception as e:
+        log(f"alert failed: {e}")
+
+
+def explain_error(name, err):
+    """A short Bangla explanation of an upload error, with what to do."""
+    e = err.lower()
+    if "invalid_grant" in e or ("google" in e and "token" in e):
+        return "Google-এর লগইন চাবির মেয়াদ শেষ হয়ে গেছে। Claude-কে বলুন, নতুন চাবি বানিয়ে দেবে।"
+    if name.startswith("Facebook") and ("token" in e or "oauth" in e or "session" in e or "190" in e):
+        return "Facebook-এর চাবির (token) মেয়াদ শেষ হয়ে গেছে। Claude-কে বলুন, নতুন চাবি বানিয়ে দেবে।"
+    if "quota" in e or "exceeded" in e:
+        return f"{name}-এর আজকের সীমা শেষ। কাল আবার চেষ্টা হবে, Approve চাপলেই হবে।"
+    return ""
+
+
 # ---------- making clips ----------
 def render_clip(src: Path, seg: dict, out: Path):
     from render import render_short, render_long
@@ -71,6 +99,15 @@ def render_clip(src: Path, seg: dict, out: Path):
 
 
 def send_for_approval(cid, c, src_local: Path, drive, note=""):
+    from analyze import proofread
+    try:
+        fixed = proofread(c["seg"])
+    except Exception as e:
+        fixed = ""
+        log(f"proofread failed: {e}")
+    check = ("✅ বানান ও ব্যাকরণ চেক করা হয়েছে" + (f" (ঠিক করা হয়েছে: {html.escape(fixed[:200])})" if fixed else "")
+             if c["seg"].get("proofread") else "")
+    note = "\n".join(x for x in (note, check) if x)
     out = WORK / f"{cid}.mp4"
     render_clip(src_local, c["seg"], out)
     c["file_id"] = drive.upload(out, "drive_clips", "video/mp4")
@@ -114,6 +151,8 @@ def make_new(drive, state):
         src.unlink(missing_ok=True)
         state["gemini_wait_until"] = time.time() + 3 * 3600  # try this class again in 3 hours
         log(f"{e}; will try again in 3 hours")
+        alert("gemini", f"আজ Gemini-র ফ্রি সীমা শেষ হয়ে গেছে, তাই <b>{html.escape(v['name'])}</b> ক্লাসটা "
+                        f"এখন এডিট করা গেল না। ৩ ঘণ্টা পর নিজে থেকেই আবার চেষ্টা হবে, আপনাকে কিছু করতে হবে না।", 20)
         return
     drive.move(v["id"], "drive_processed")
     if not segments:
@@ -132,6 +171,7 @@ def make_new(drive, state):
         except Exception as e:
             log(f"clip {cid} failed: {e}")
             c["status"] = ERROR
+            alert("clip", f"একটা ক্লিপ বানাতে সমস্যা হয়েছে ({html.escape(str(e))[:150]})। বাকিগুলো ঠিক আছে।", 3)
         state["clips"][cid] = c
         save(drive, state)
         read_telegram(drive, state)  # button presses made while this long job runs are handled right away
@@ -313,6 +353,12 @@ def publish_approved(drive, state):
     state["last_slot"] = slot.strftime("%Y-%m-%d %H:%M")
     for cid, c in todo:
         s = c["seg"]
+        if "proofread" not in s:  # clips made before proofreading existed: check the post texts now
+            try:
+                from analyze import proofread
+                proofread(s)
+            except Exception as e:
+                log(f"proofread failed: {e}")
         tags = list(dict.fromkeys(s["tags"] + CFG["base_tags"]))
         while tags and len(",".join(tags)) > 480:
             tags.pop()
@@ -322,21 +368,36 @@ def publish_approved(drive, state):
         local = drive.download(c["file_id"], WORK / f"pub_{cid}.mp4")
         links = c.setdefault("links", {})
         errors = []
-        targets = [("YouTube", CFG["upload_to_youtube"], pub.youtube)]
+        tags_rev = list(reversed(hashtags.split()))
+        desc_alt = f"{s.get('caption_alt_bn') or s['description_bn']}\n\n{CFG['description_footer']}\n\n{' '.join(tags_rev)}"
+        title_alt = s.get("title_alt_bn") or s["seo_title"]
+        delay = int(CFG.get("facebook_second_page_delay_min", 90)) * 60
+        targets = [("YouTube", CFG["upload_to_youtube"], pub.youtube, s["seo_title"], desc)]
         for n, pid in enumerate(pub.page_ids()):
+            # the second page gets different wording and goes out later, so the two pages do not look copied
+            later = int(time.time()) + delay * n if n else 0
             targets.append((f"Facebook{'' if n == 0 else ' ' + str(n + 1)}", CFG["upload_to_facebook"],
-                            functools.partial(pub.facebook, page=pid)))
-        for name, enabled, fn in targets:
+                            functools.partial(pub.facebook, page=pid, publish_at=later),
+                            title_alt if n else s["seo_title"], desc_alt if n else desc))
+        for name, enabled, fn, title, text in targets:
             if not enabled or links.get(name):
                 continue
             try:
-                links[name] = fn(local, s["kind"], s["seo_title"], desc, tags)
+                links[name] = fn(local, s["kind"], title, text, tags)
                 log(f"{cid} {name} OK {links[name]}")
+                if name == "YouTube" and pub.LAST_YT.get("privacy") not in ("", CFG.get("youtube_privacy", "public")):
+                    alert("yt_private", "YouTube ভিডিওটা আপলোড হয়েছে, কিন্তু Google এটাকে <b>Private</b> করে রেখেছে। "
+                                        "নতুন Google অ্যাপের ভিডিও Google যাচাই না করা পর্যন্ত Private থাকে। "
+                                        "Claude-কে বলুন, যাচাইয়ের আবেদন করে দেবে। Facebook-এ ঠিকমতো পোস্ট হচ্ছে।", 72)
             except Exception as e:
                 body = getattr(getattr(e, "response", None), "text", "") or ""
                 errors.append(f"{name}: {e} {body[:200]}")
+                why = explain_error(name, f"{e} {body}")
+                if why:
+                    alert(f"pub_{name}", why, 12)
         local.unlink(missing_ok=True)
-        done = "\n".join(f"{k}: {v}" for k, v in links.items())
+        later_note = f" (⏰ {delay // 60} মিনিট পরে নিজে প্রকাশ হবে)".translate(BN_DIGITS)
+        done = "\n".join(f"{k}: {v}{later_note if k.startswith('Facebook ') else ''}" for k, v in links.items())
         if errors:
             c["status"] = ERROR
             tg.edit_caption(c["msg_id"], caption(c, "⚠️ আপলোডে সমস্যা হয়েছে। আবার চেষ্টা করতে Approve চাপুন।"),
@@ -345,10 +406,83 @@ def publish_approved(drive, state):
                             reply_to=c["msg_id"])
         else:
             c["status"] = POSTED
+            c["posted_at"] = time.time()
             drive.move(c["file_id"], "drive_posted")
             tg.edit_caption(c["msg_id"], caption(c, "✅ আপলোড হয়েছে"))
             tg.send_message("✅ আপলোড হয়েছে\n" + html.escape(done), reply_to=c["msg_id"])
         save(drive, state)
+
+
+# ---------- reminders and weekly report ----------
+def queue_reminder(drive, state):
+    """Once a day: if fewer than 2 days of posts are waiting in the line, remind the teacher."""
+    import datetime as dt
+    now = dt.datetime.now(BD)
+    today = now.strftime("%Y-%m-%d")
+    per_day = len(CFG.get("post_times_bd", [])) or 1
+    n = len(queue(state))
+    if n >= 2 * per_day or state.get("queue_warn_day") == today or now.hour < 10:
+        return
+    waiting = sum(1 for c in state["clips"].values() if c["status"] == PENDING)
+    days = f"প্রায় {n // per_day} দিনের" if n >= per_day else "আজকের জন্যও যথেষ্ট না"
+    msg = f"📋 পোস্টের লাইনে আর মাত্র <b>{n}টি</b> ভিডিও আছে ({days})। প্রতিদিন {per_day}টা করে যায়।\n\n"
+    if waiting:
+        msg += f"👉 {waiting}টি ভিডিও আপনার অনুমোদনের অপেক্ষায় আছে। উপরে দেখে Approve চাপুন।"
+    else:
+        msg += "👉 নতুন ক্লাসের ভিডিও OBS-এর \"my editing videos\" ফোল্ডারে রাখুন, বাকি সব আমি করবো।"
+    tg.send_message(msg.translate(BN_DIGITS))
+    state["queue_warn_day"] = today
+    save(drive, state)
+
+
+def weekly_report(drive, state):
+    """Every Friday after 9 PM BD: what was posted this week and which videos got the most views."""
+    import datetime as dt
+    import publish as pub
+    now = dt.datetime.now(BD)
+    week = now.strftime("%G-W%V")
+    if now.weekday() != 4 or now.hour < 21 or state.get("report_week") == week:
+        return
+    pub.FB_STATE = state
+    posted = [c for c in state["clips"].values() if c["status"] == POSTED]
+    week_ago = time.time() - 7 * 86400
+    this_week = [c for c in posted if c.get("posted_at", 0) >= week_ago]
+    shorts = sum(1 for c in this_week if c["seg"]["kind"] == "short")
+    yt_ids = {}
+    for c in posted:
+        link = c.get("links", {}).get("YouTube", "")
+        if link:
+            yt_ids[link.rstrip("/").split("/")[-1]] = c
+    try:
+        views = pub.youtube_views(yt_ids)
+    except Exception as e:
+        views = {}
+        log(f"report: YouTube views failed: {e}")
+    lines = [f"📊 <b>এই সপ্তাহের রিপোর্ট</b>",
+             f"✅ পোস্ট হয়েছে: {len(this_week)}টি ভিডিও ({shorts}টি শর্ট, {len(this_week) - shorts}টি বড়)",
+             f"📋 লাইনে আছে: {len(queue(state))}টি · অনুমোদনের অপেক্ষায়: "
+             f"{sum(1 for c in state['clips'].values() if c['status'] == PENDING)}টি"]
+    top = sorted(((v, yt_ids[k]) for k, v in views.items()), key=lambda x: -x[0])[:3]
+    if top:
+        lines.append("\n🏆 <b>YouTube-এ সবচেয়ে বেশি দেখা:</b>")
+        for i, (v, c) in enumerate(top, 1):
+            lines.append(f"{i}. {html.escape(c['seg']['seo_title'][:70])} — {v} বার")
+    fb_total, fb_known = 0, 0
+    for c in this_week:
+        for name, link in c.get("links", {}).items():
+            if name.startswith("Facebook"):
+                vid = link.rstrip("/").split("/")[-1]
+                pages = pub.page_ids()
+                idx = 0 if name == "Facebook" else int(name.split()[-1]) - 1
+                if idx < len(pages):
+                    v = pub.facebook_views(pages[idx], vid)
+                    if v is not None:
+                        fb_total, fb_known = fb_total + v, fb_known + 1
+    if fb_known:
+        lines.append(f"\n📘 এই সপ্তাহের Facebook ভিডিওগুলো মোট দেখা হয়েছে: {fb_total} বার")
+    tg.send_message("\n".join(lines).translate(BN_DIGITS))
+    state["report_week"] = week
+    save(drive, state)
 
 
 # ---------- reading Telegram ----------
@@ -469,7 +603,15 @@ def main():
     if not tg.CHAT_ID and state.get("chat_id"):
         tg.CHAT_ID = state["chat_id"]
 
+    global STATE
+    STATE = state
     if "--check" in sys.argv:
+        for job in (queue_reminder, weekly_report):
+            try:
+                if tg.CHAT_ID:
+                    job(drive, state)
+            except Exception as e:
+                log(f"{job.__name__} failed: {e}")
         try:
             had = state.get("webhook")
             tg.ensure_webhook(state)
@@ -528,4 +670,20 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        if STATE.get("chat_id") and not tg.CHAT_ID:
+            tg.CHAT_ID = STATE["chat_id"]
+        if tg.CHAT_ID:
+            alert("crash", f"সিস্টেমে একটা সমস্যা হয়েছে, কাজ থেমে গেছে:\n<code>{html.escape(str(e))[:300]}</code>\n\n"
+                           "কিছুক্ষণ পর নিজে আবার চেষ্টা করবে। বারবার এই মেসেজ এলে Claude-কে জানান।", 6)
+            if _STATE_ID:
+                try:
+                    from drive import Drive
+                    save(Drive(), STATE)  # remember that the alert was sent
+                except Exception:
+                    pass
+        sys.exit(1)
