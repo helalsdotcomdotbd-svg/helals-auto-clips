@@ -281,7 +281,7 @@ def bn_time(t):
     today = dt.datetime.now(BD).date()
     day = "আজ" if t.date() == today else "কাল" if t.date() == today + dt.timedelta(days=1) else t.strftime("%d/%m")
     h = t.hour % 12 or 12
-    part = "দুপুর" if 12 <= t.hour < 16 else "বিকেল" if 16 <= t.hour < 18 else "সন্ধ্যা" if 18 <= t.hour < 20 \
+    part = "দুপুর" if 12 <= t.hour < 15 else "বিকেল" if 15 <= t.hour < 18 else "সন্ধ্যা" if 18 <= t.hour < 20 \
         else "রাত" if t.hour >= 20 or t.hour < 5 else "সকাল"
     return f"{day} {part} {h}টা{'' if t.minute == 0 else ':' + str(t.minute).zfill(2)}".translate(BN_DIGITS)
 
@@ -295,7 +295,7 @@ def pick_for_slot(state, slot):
     q = queue(state)
     if not q:
         return []
-    want = "short" if slot.hour < 18 else "long"
+    want = "short" if slot.hour < 20 else "long"
     pref = [x for x in q if x[1]["seg"]["kind"] == want]
     return [(pref or q)[0]]
 

@@ -2,7 +2,7 @@ name: Class clips
 
 on:
   schedule:
-    - cron: "7 1-23/2 * * *"   # every 2 h at odd UTC hours (posts at 3 PM / 9 PM BD); Telegram buttons start a run instantly via the Cloudflare relay
+    - cron: "7 1,4,7,9,11,13,16,19,22 * * *"   # posts at 09/13/16 UTC = 3 PM, 7 PM, 10 PM BD; other runs pick up new classes. Buttons start a run instantly via the relay
   workflow_dispatch:
     inputs:
       update:
