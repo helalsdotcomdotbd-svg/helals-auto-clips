@@ -22,10 +22,17 @@ TASK: Find EVERY part of good quality (up to {max_n}). Two kinds:
 A) "long" = the COMPLETE practice/conversation between the teacher and ONE student, from where that
    student's turn starts (greeting / being called) to where it clearly ends. Keep it whole, do not cut
    the middle. {long_min}-{long_max} seconds. Use this when a student practises speaking for a while.
-B) "short" = one strong highlight of {short_min}-{short_max} seconds for vertical Shorts/Reels:
-   a student speaking English confidently, the teacher teaching one useful sentence for work/shop/hospital/
-   airport/life abroad with its Bangla explanation, or a real testimonial. It must make sense on its own.
-   A short may come from inside a long part.
+B) "short" = one strong highlight of {short_min}-{short_max} seconds for vertical Shorts/Reels.
+   It must make sense on its own. A short may come from inside a long part.
+
+These videos are REAL class recordings used as social proof (people should see real students really
+speaking in a live class), not tutorials. All students have agreed to be shown.
+Prefer these moments, best first:
+  1. a student speaking English confidently or fluently (or clearly better than at the start),
+  2. the teacher correcting a student in a friendly or funny way and the student getting it right,
+  3. lively moments: laughter, applause, the class reacting, a student's happy reaction,
+  4. a real testimonial (what a student says about their progress or the class),
+  5. the teacher teaching one useful sentence for work/shop/hospital/airport/life abroad with its Bangla meaning.
 
 Avoid: silence, connection problems, roll call, admin or payment talk, personal phone numbers,
 chit-chat without context. Every part must start at the beginning of a sentence and end after a complete thought.
@@ -37,10 +44,15 @@ For EACH part return:
 - speaker: "student", "teacher" or "both"
 - what_is_said_bn: 1-3 Bangla sentences describing accurately what happens
 - quality_score: 1-10 (how engaging and useful for the audience)
-- overlay_title_bn: max 40 characters, Bangla hook text shown ON the video
+- overlay_title_bn: max 40 characters, Bangla title text shown ON the video
+- hook_bn: max 28 characters, a short punchy Bangla line shown big in the first 3 seconds to make people stop
+  scrolling. It must be STRICTLY based on what is actually said or happens in this part (e.g. the student's
+  own words, what the teacher corrects, "লাইভ ক্লাসে ইংরেজিতে কথা বলছে" only if that is true). No invention.
+- student_name: the student's first name ONLY if it is clearly said in this part, else "".
 - seo_title: YouTube/Facebook title. Long: max 90 characters; short: max 70 characters. Put the main search
-  phrase first. Natural Bangla with 1-2 common English search words where they fit (e.g. Spoken English,
-  English Speaking Practice, প্রবাসীদের জন্য ইংলিশ). Must be true to the content.
+  phrase first. Use phrases people search for, where true: স্পোকেন ইংলিশ ক্লাস, লাইভ ক্লাস, ছাত্রের ইংরেজি
+  প্র্যাকটিস, ইংরেজিতে কথা বলা, প্রবাসীদের জন্য ইংলিশ, Spoken English Class, English Speaking Practice.
+  Natural Bangla, true to the content.
 - description_bn: 2-4 lines in Bangla, specific to THIS part (what the viewer will learn/see), with search
   phrases used naturally. Do not include phone numbers or links (added automatically).
 - tags: 8-15 search tags (Bangla and English/Banglish) that this audience really types,
@@ -65,6 +77,8 @@ class Segment(BaseModel):
     what_is_said_bn: str
     quality_score: int
     overlay_title_bn: str
+    hook_bn: str
+    student_name: str
     seo_title: str
     description_bn: str
     tags: List[str]
@@ -173,7 +187,7 @@ Return JSON with ONLY what must change:
 - start_shift_s: seconds to move the START (negative = start earlier, positive = later). 0 if unchanged.
 - end_shift_s: seconds to move the END (positive = end later). 0 if unchanged.
 - kind: "short" or "long" if the teacher wants the type changed, else "".
-- overlay_title_bn, seo_title, description_bn: new text if the teacher asked to change it (use the teacher's
+- overlay_title_bn, hook_bn, seo_title, description_bn: new text if the teacher asked to change it (use the teacher's
   wording when given; keep the same honesty and SEO rules: true to the content, never the word "ভাই"), else "".
 - tags: new full tag list if asked, else [].
 - reply_bn: one short Bangla sentence telling the teacher what you changed.
@@ -186,6 +200,7 @@ class Edit(BaseModel):
     end_shift_s: float
     kind: str
     overlay_title_bn: str
+    hook_bn: str
     seo_title: str
     description_bn: str
     tags: List[str]
@@ -197,7 +212,7 @@ def parse_edit(seg: dict, instruction: str) -> dict:
     from google.genai import types
     client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
     keep = {k: seg.get(k) for k in ("kind", "start", "end", "language_spoken", "what_is_said_bn",
-                                    "overlay_title_bn", "seo_title", "description_bn", "tags")}
+                                    "overlay_title_bn", "hook_bn", "seo_title", "description_bn", "tags")}
     prompt = EDIT_PROMPT.format(seg=json.dumps(keep, ensure_ascii=False, indent=1), instruction=instruction)
     model = os.environ.get("GEMINI_MODEL") or CFG["gemini_model"]
     resp = client.models.generate_content(

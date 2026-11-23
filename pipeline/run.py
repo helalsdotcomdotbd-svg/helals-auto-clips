@@ -67,7 +67,7 @@ def caption(c, note=""):
 def render_clip(src: Path, seg: dict, out: Path):
     from render import render_short, render_long
     fn = render_short if seg["kind"] == "short" else render_long
-    return fn(src, seg["start_s"], seg["end_s"], seg["overlay_title_bn"], out)
+    return fn(src, seg["start_s"], seg["end_s"], seg["overlay_title_bn"], out, seg.get("hook_bn", ""))
 
 
 def send_for_approval(cid, c, src_local: Path, drive, note=""):
@@ -124,7 +124,7 @@ def redo_edits(drive, state):
             e = parse_edit(seg, c.get("edit_text", ""))
             if e.get("kind") in ("short", "long"):
                 seg["kind"] = e["kind"]
-            for k in ("overlay_title_bn", "seo_title", "description_bn"):
+            for k in ("overlay_title_bn", "hook_bn", "seo_title", "description_bn"):
                 if e.get(k):
                     seg[k] = e[k]
             if e.get("tags"):

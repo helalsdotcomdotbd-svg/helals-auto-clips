@@ -32,6 +32,31 @@ def wrap(text, width):
     return r"\N".join(lines)
 
 
+def end_card_lines(w, h, duration, deep, white, gold, style):
+    """Full-screen brand card for the last seconds: admission open + WhatsApp."""
+    n = float(CFG.get("end_card_seconds", 3))
+    if duration < n + 6:
+        return []
+    st, en = ts(duration - n), ts(duration)
+    lines_txt = CFG.get("end_card", [])
+    out = [f"Dialogue: 5,{st},{en},{style},,0,0,0,,{{\\an7\\pos(0,0)\\fad(300,0)\\1c{deep}\\p1}}"
+           f"m 0 0 l {w} 0 {w} {h} 0 {h}{{\\p0}}"]
+    gap = int(h * 0.09)
+    y0 = h // 2 - gap * (len(lines_txt) - 1) // 2
+    for i, t in enumerate(lines_txt):
+        color = gold if i == len(lines_txt) - 1 else white
+        out.append(f"Dialogue: 6,{st},{en},{style},,0,0,0,,{{\\an5\\pos({w // 2},{y0 + i * gap})"
+                   f"\\fad(300,0)\\1c{color}}}{t}")
+    return out
+
+
+def hook_line(hook, x, y, style):
+    n = float(CFG.get("hook_seconds", 3))
+    if not hook:
+        return []
+    return [f"Dialogue: 4,{ts(0)},{ts(n)},{style},,0,0,0,,{{\\an5\\pos({x},{y})\\fad(0,250)}}{hook}"]
+
+
 def layout():
     zoom = float(CFG.get("video_zoom", 1.0))
     bw = W - 2 * 64
@@ -40,7 +65,7 @@ def layout():
     return bw, bh, top
 
 
-def write_ass(path: Path, title: str, duration: float):
+def write_ass(path: Path, title: str, duration: float, hook: str = ""):
     font = CFG["font_name"]
     c = CFG["colors"]
     white, gold, pill = ass_color(c["text"]), ass_color(c["accent"]), ass_color(c["cta_box"])
@@ -56,6 +81,8 @@ Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour,
 Style: Title,{font},84,{white},{white},&H00000000,&H00000000,1,0,0,0,100,100,0,0,1,0,0,8,64,64,320,1
 Style: CTA,{font},50,{white},{white},{pill},{pill},1,0,0,0,100,100,0,0,3,22,0,2,64,64,170,1
 Style: Deco,{font},10,{gold},{gold},&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1
+Style: Hook,{font},92,{white},{white},{pill},{pill},1,0,0,0,100,100,0,0,3,28,0,5,40,40,0,1
+Style: End,{font},96,{white},{white},&H00000000,&H00000000,1,0,0,0,100,100,0,0,1,0,0,5,0,0,0,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -66,6 +93,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         f"Dialogue: 1,{full},Deco,,0,0,0,,{{\\pos({W // 2 - 60},{top - 44})\\p1}}m 0 0 l 120 0 120 8 0 8{{\\p0}}",
         f"Dialogue: 1,{full},CTA,,0,0,0,,{wrap(CFG['call_to_action'], 32)}",
     ]
+    lines += hook_line(wrap(hook, 18), W // 2, top + bh // 2, "Hook")
+    lines += end_card_lines(W, H, duration, ass_color(c["background"]), white, gold, "End")
     path.write_text(head + "\n".join(lines) + "\n", encoding="utf-8-sig")
 
 
@@ -73,12 +102,12 @@ def ff_path(p):
     return str(p).replace("\\", "/").replace(":", r"\:")
 
 
-def render_short(video: Path, start: float, end: float, title: str, out_file: Path):
+def render_short(video: Path, start: float, end: float, title: str, out_file: Path, hook: str = ""):
     zoom = float(CFG.get("video_zoom", 1.0))
     bw, bh, top = layout()
     dur = end - start
     ass_file = out_file.with_suffix(".ass")
-    write_ass(ass_file, title, dur)
+    write_ass(ass_file, title, dur, hook)
     bg = CFG["colors"]["background"].lstrip("#")
     r = 24
     graph = (
@@ -106,7 +135,7 @@ def render_short(video: Path, start: float, end: float, title: str, out_file: Pa
 LW, LH = 1920, 1080
 
 
-def write_ass_long(path: Path, title: str, duration: float):
+def write_ass_long(path: Path, title: str, duration: float, hook: str = ""):
     font = CFG["font_name"]
     c = CFG["colors"]
     white, gold = ass_color(c["text"]), ass_color(c["accent"])
@@ -121,23 +150,29 @@ WrapStyle: 2
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: Lower,{font},60,{white},{white},{deep},{deep},1,0,0,0,100,100,0,0,3,26,0,1,80,80,90,1
 Style: CTA,{font},48,{white},{white},{pill},{pill},1,0,0,0,100,100,0,0,3,22,0,2,80,80,70,1
+Style: Hook,{font},96,{white},{white},{pill},{pill},1,0,0,0,100,100,0,0,3,30,0,5,80,80,0,1
+Style: End,{font},90,{white},{white},&H00000000,&H00000000,1,0,0,0,100,100,0,0,1,0,0,5,0,0,0,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
-    t_end = min(8.0, duration)
-    cta_start = max(duration - 12.0, t_end)
+    t0 = float(CFG.get("hook_seconds", 3)) if hook else 0.5
+    t_end = min(t0 + 8.0, duration)
+    end_n = float(CFG.get("end_card_seconds", 3))
+    cta_start = max(duration - 12.0 - end_n, t_end)
     lines = [
-        f"Dialogue: 1,{ts(0.5)},{ts(t_end)},Lower,,0,0,0,,{{\\fad(400,400)}}{wrap(title, 48)}",
+        f"Dialogue: 1,{ts(t0)},{ts(t_end)},Lower,,0,0,0,,{{\\fad(400,400)}}{wrap(title, 48)}",
         f"Dialogue: 1,{ts(cta_start)},{ts(duration)},CTA,,0,0,0,,{{\\fad(400,0)}}{CFG['call_to_action']}",
     ]
+    lines += hook_line(wrap(hook, 30), LW // 2, LH // 2, "Hook")
+    lines += end_card_lines(LW, LH, duration, deep, white, gold, "End")
     path.write_text(head + "\n".join(lines) + "\n", encoding="utf-8-sig")
 
 
-def render_long(video: Path, start: float, end: float, title: str, out_file: Path):
+def render_long(video: Path, start: float, end: float, title: str, out_file: Path, hook: str = ""):
     dur = end - start
     ass_file = out_file.with_suffix(".ass")
-    write_ass_long(ass_file, title, dur)
+    write_ass_long(ass_file, title, dur, hook)
     bg = CFG["colors"]["background"].lstrip("#")
     # logo sits on a small brand-green card in the top-right corner (not directly on the busy video)
     graph = (
