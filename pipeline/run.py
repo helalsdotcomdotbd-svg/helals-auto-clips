@@ -290,7 +290,13 @@ def main():
         tg.CHAT_ID = state["chat_id"]
 
     if "--check" in sys.argv:
+        try:
+            me = tg._call("getMe")
+            log(f"Bot: @{me.get('username')}, linked chat: {'yes' if tg.CHAT_ID else 'no'}")
+        except Exception as e:
+            log(f"Bot check failed: {e}")
         pending_updates = tg.get_updates(state["tg_offset"])
+        log(f"Telegram updates waiting: {len(pending_updates)}")
         busy = bool(pending_updates
                     or (tg.CHAT_ID and drive.list("drive_inbox", video_only=True))
                     or any(c["status"] in (APPROVED, EDIT_REQ) for c in state["clips"].values()))
