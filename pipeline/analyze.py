@@ -15,7 +15,8 @@ Malaysia, Singapore, Europe, and people planning to go abroad, who want to speak
 and daily life, without memorising grammar. Most viewers watch on mobile and search in Bangla or Banglish.
 
 The attached audio is a recorded online class. People speak Bangla, English or a mix.
-Listen to the WHOLE recording carefully before answering.
+Listen to the WHOLE recording carefully before answering, from the first to the last minute.
+Good parts near the end count just as much as parts near the start: check every section of the recording.
 
 TASK: Find EVERY part of good quality (up to {max_n}). Two kinds:
 
