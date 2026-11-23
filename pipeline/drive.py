@@ -96,4 +96,11 @@ class Drive:
                                        media_body=media, fields="id").execute()["id"]
 
     def delete(self, file_id):
-        self.svc.files().update(fileId=file_id, body={"trashed": True}).execute()
+        """Delete for good (Drive's trash would still use storage). Only used on files this system made
+        or that were already turned into clips."""
+        self.svc.files().delete(fileId=file_id).execute()
+
+    def storage(self):
+        """(used, limit) in bytes; limit 0 = unlimited."""
+        q = self.svc.about().get(fields="storageQuota").execute()["storageQuota"]
+        return int(q.get("usage", 0)), int(q.get("limit", 0) or 0)

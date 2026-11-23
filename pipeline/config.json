@@ -73,5 +73,8 @@
     "gemini-flash-latest"
   ],
   "facebook_second_page_delay_min": 90,
-  "weekly_report": "Friday 21:00 BD"
+  "weekly_report": "Friday 21:00 BD",
+  "keep_class_days": 14,
+  "keep_posted_days": 3,
+  "keep_rejected_days": 3
 }

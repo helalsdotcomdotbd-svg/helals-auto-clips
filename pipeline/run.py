@@ -493,6 +493,52 @@ def weekly_report(drive, state):
     save(drive, state)
 
 
+# ---------- Drive cleanup ----------
+def cleanup_drive(drive, state):
+    """Every 6 hours: delete what is no longer needed so the free 15 GB never fills up.
+    Class videos: CFG keep_class_days after their clips were made (the originals stay on the laptop),
+    but never while a clip from that class still waits for approval or a re-edit.
+    Posted clips: keep_posted_days after posting (they live on YouTube/Facebook). Rejected clips: keep_rejected_days."""
+    if time.time() - state.get("cleanup_at", 0) < 6 * 3600:
+        return
+    keep = {"drive_processed": CFG.get("keep_class_days", 14), "drive_posted": CFG.get("keep_posted_days", 3),
+            "drive_rejected": CFG.get("keep_rejected_days", 3)}
+    busy_sources = {c.get("source_id") for c in state["clips"].values()
+                    if c["status"] in (PENDING, AWAIT_EDIT, EDIT_REQ, ERROR)}
+    busy_sources |= {r.get("source_id") for r in state.get("requests", {}).values()
+                     if r.get("status") in ("await", "ready", "working")}
+    seen = state.setdefault("drive_seen", {})
+    now, freed, count, live = time.time(), 0, 0, set()
+    for key, days in keep.items():
+        for f in drive.list(key, video_only=True):
+            live.add(f["id"])
+            first = seen.setdefault(f["id"], now)
+            if now - first < days * 86400 or f["id"] in busy_sources:
+                continue
+            try:
+                drive.delete(f["id"])
+                freed += int(f.get("size", 0))
+                count += 1
+                if f["id"] in state.get("sources", {}):
+                    state["sources"][f["id"]]["deleted"] = True
+                log(f"Cleanup: deleted {f['name']} from {CFG[key]}")
+            except Exception as e:
+                log(f"Cleanup: could not delete {f['name']}: {e}")
+    for fid in [k for k in seen if k not in live]:
+        seen.pop(fid)
+    state["cleanup_at"] = now
+    if count:
+        log(f"Cleanup: {count} files, {freed // (1024 * 1024)} MB freed")
+    try:
+        used, limit = drive.storage()
+        if limit and used > 0.85 * limit:
+            alert("storage", f"Google Drive প্রায় ভরে গেছে ({used * 100 // limit}% ব্যবহার হয়েছে)। "
+                             "পুরনো ভিডিও নিজে থেকেই মুছে যাচ্ছে। তবুও এই মেসেজ বারবার এলে Claude-কে জানান।", 24)
+    except Exception as e:
+        log(f"storage check failed: {e}")
+    save(drive, state)
+
+
 # ---------- reading Telegram ----------
 def read_telegram(drive, state):
     updates = tg.get_updates(state.get("tg_offset", 0))
@@ -517,6 +563,12 @@ def read_telegram(drive, state):
             action, _, cid = cb.get("data", "").partition(":")
             if action == "mo":
                 src = state.setdefault("sources", {}).get(cid) or {}
+                if src.get("deleted"):
+                    tg.answer(cb["id"], "এই ক্লাসের ভিডিও জায়গা বাঁচাতে মুছে ফেলা হয়েছে")
+                    tg.send_message(f"ℹ️ <b>{html.escape(src.get('name', 'এই ক্লাস'))}</b>-এর ভিডিও "
+                                    f"{CFG.get('keep_class_days', 14)} দিন পর Drive থেকে মুছে ফেলা হয়েছে, তাই এখান "
+                                    "থেকে আর নতুন অংশ বানানো যাবে না।".translate(BN_DIGITS))
+                    continue
                 tg.answer(cb["id"])
                 pid = tg.send_message(
                     f"✍️ <b>{html.escape(src.get('name', 'এই ক্লাস'))}</b> থেকে কোন অংশটা চান? "
@@ -614,7 +666,7 @@ def main():
     global STATE
     STATE = state
     if "--check" in sys.argv:
-        for job in (queue_reminder, weekly_report):
+        for job in (queue_reminder, weekly_report, cleanup_drive):
             try:
                 if tg.CHAT_ID:
                     job(drive, state)
