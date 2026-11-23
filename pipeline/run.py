@@ -82,8 +82,22 @@ def send_for_approval(cid, c, src_local: Path, drive, note=""):
         p.unlink(missing_ok=True)
 
 
+def requeue(drive, state):
+    """Class videos named in config "reprocess" go back to the inbox once (e.g. after an AI improvement)."""
+    done = state.setdefault("reprocessed", [])
+    names = [n for n in CFG.get("reprocess", []) if n not in done]
+    if not names:
+        return
+    for f in drive.list("drive_processed", video_only=True):
+        if f["name"] in names:
+            drive.move(f["id"], "drive_inbox")
+            log(f"Back to inbox: {f['name']}")
+    done.extend(names)
+
+
 def make_new(drive, state):
     from analyze import find_segments
+    requeue(drive, state)
     videos = drive.list("drive_inbox", video_only=True)
     if not videos:
         return
@@ -458,6 +472,7 @@ def main():
                     or any(c["status"] == EDIT_REQ for c in state["clips"].values())
                     or any(r["status"] == "ready" for r in state.get("requests", {}).values())
                     or any(c.get("source_id") not in state.get("sources", {}) for c in state["clips"].values())
+                    or any(n not in state.get("reprocessed", []) for n in CFG.get("reprocess", []))
                     or (due_slot(state) and queue(state)))
         print(f"work={'true' if busy else 'false'}")
         with open(os.environ.get("GITHUB_OUTPUT", os.devnull), "a") as f:

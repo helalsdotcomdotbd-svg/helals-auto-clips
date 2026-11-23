@@ -90,6 +90,11 @@ class Result(BaseModel):
     segments: List[Segment]
 
 
+def fmt(sec: float) -> str:
+    sec = int(sec)
+    return f"{sec // 3600}:{sec % 3600 // 60:02d}:{sec % 60:02d}" if sec >= 3600 else f"{sec // 60:02d}:{sec % 60:02d}"
+
+
 def to_seconds(ts: str) -> float:
     sec = 0.0
     for p in re.findall(r"\d+(?:\.\d+)?", ts):
@@ -151,50 +156,78 @@ def find_segments(video: Path, duration: float, request: str = ""):
     audio = extract_audio(video, video.with_suffix(".mp3"))
     pauses = silences(audio)
     client = genai.Client(api_key=os.environ["GEMINI_API_KEY"], http_options=types.HttpOptions(api_version="v1beta"))
-    log(f"Uploading audio to Gemini ({audio.stat().st_size // 1024} KB, {duration / 60:.0f} min)")
-    f = client.files.upload(file=str(audio))
-    for _ in range(60):
-        f = client.files.get(name=f.name)
-        if f.state and f.state.name == "ACTIVE":
-            break
-        time.sleep(5)
     limits = dict(short_min=CFG["short_min_seconds"], short_max=CFG["short_max_seconds"],
                   long_min=CFG["long_min_seconds"], long_max=CFG["long_max_seconds"])
-    if request:
-        prompt = REQUEST_PROMPT.format(request=request.replace('"', "'"), **limits)
-    else:
-        prompt = PROMPT.format(max_n=CFG["max_segments_per_video"], **limits)
     model = os.environ.get("GEMINI_MODEL") or CFG["gemini_model"]
-    resp = None
-    for attempt in range(4):
+    # Long classes are heard in ~20 minute pieces, so the whole class gets equal attention.
+    piece, overlap = 20 * 60, 60
+    starts = [0.0] if duration <= 25 * 60 else [float(x) for x in range(0, int(duration - overlap), piece - overlap)]
+    found = []
+    for n, off in enumerate(starts, 1):
+        length = duration if len(starts) == 1 else min(piece, duration - off)
+        chunk = audio.with_name(f"piece_{n}.mp3")
+        subprocess.run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-ss", str(off), "-t", str(length),
+                        "-i", str(audio), "-c", "copy", str(chunk)], check=True)
+        log(f"Gemini listening to part {n}/{len(starts)} ({off / 60:.0f}-{(off + length) / 60:.0f} min)")
+        f = client.files.upload(file=str(chunk))
+        for _ in range(60):
+            f = client.files.get(name=f.name)
+            if f.state and f.state.name == "ACTIVE":
+                break
+            time.sleep(5)
+        if request:
+            prompt = REQUEST_PROMPT.format(request=request.replace('"', "'"), **limits)
+        else:
+            per = CFG["max_segments_per_video"] if len(starts) == 1 else 3
+            prompt = PROMPT.format(max_n=per, **limits)
+        if len(starts) > 1:
+            prompt += (f"\nNOTE: this audio is piece {n} of {len(starts)} of a longer class. Give timestamps from "
+                       f"the start of THIS audio piece. If nothing in this piece fits, return an empty list.")
+        resp = None
+        for attempt in range(4):
+            try:
+                resp = client.models.generate_content(
+                    model=model, contents=[f, prompt],
+                    config=types.GenerateContentConfig(response_mime_type="application/json",
+                                                       response_schema=Result, temperature=0.2))
+                break
+            except Exception as e:
+                log(f"Gemini error (try {attempt + 1}): {e}")
+                time.sleep(60 * (attempt + 1))
         try:
-            resp = client.models.generate_content(
-                model=model, contents=[f, prompt],
-                config=types.GenerateContentConfig(response_mime_type="application/json",
-                                                   response_schema=Result, temperature=0.2))
-            break
-        except Exception as e:
-            log(f"Gemini error (try {attempt + 1}): {e}")
-            time.sleep(60 * (attempt + 1))
-    try:
-        client.files.delete(name=f.name)
-    except Exception:
-        pass
-    if resp is None:
-        raise RuntimeError("Gemini did not answer")
+            client.files.delete(name=f.name)
+        except Exception:
+            pass
+        chunk.unlink(missing_ok=True)
+        if resp is None:
+            raise RuntimeError("Gemini did not answer")
+        for seg in json.loads(resp.text).get("segments", []):
+            seg["_st"] = to_seconds(seg["start"]) + off
+            seg["_en"] = min(to_seconds(seg["end"]) + off, off + length)
+            found.append(seg)
+        time.sleep(4)
 
     out = []
-    for s in json.loads(resp.text).get("segments", []):
+    for s in found:
         kind = "long" if s["kind"].lower().startswith("l") else "short"
-        st, en = snap(to_seconds(s["start"]), min(to_seconds(s["end"]), duration), pauses)
+        st, en = snap(s.pop("_st"), min(s.pop("_en"), duration), pauses)
         lo, hi = CFG[f"{kind}_min_seconds"], CFG[f"{kind}_max_seconds"]
         length = en - st
         if (not request and s["quality_score"] < CFG["min_quality_score"]) or length < lo * 0.75 or st < 0:
-            log(f"  skipped: {kind} {s['start']}-{s['end']} score {s['quality_score']}")
+            log(f"  skipped: {kind} {fmt(st)}-{fmt(en)} score {s['quality_score']}")
             continue
         if length > hi:
             en = st + hi
+        s["start"], s["end"] = fmt(st), fmt(en)
         out.append({**s, "kind": kind, "start_s": round(st, 2), "end_s": round(en, 2)})
+    # the same moment found twice (pieces overlap): keep the better one; then keep the best N
+    out.sort(key=lambda x: -x["quality_score"])
+    best = []
+    for s in out:
+        if all(min(s["end_s"], b["end_s"]) - max(s["start_s"], b["start_s"]) < 0.5 * (s["end_s"] - s["start_s"])
+               or s["kind"] != b["kind"] for b in best):
+            best.append(s)
+    out = sorted(best[:2 if request else CFG["max_segments_per_video"]], key=lambda x: x["start_s"])
     out = verify_segments(client, model, audio, out, requested=bool(request))
     log(f"Gemini found {len(out)} good parts")
     for s in out:
