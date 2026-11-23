@@ -128,7 +128,7 @@ def find_segments(video: Path, duration: float):
 
     audio = extract_audio(video, video.with_suffix(".mp3"))
     pauses = silences(audio)
-    client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
+    client = genai.Client(api_key=os.environ["GEMINI_API_KEY"], http_options=types.HttpOptions(api_version="v1beta"))
     log(f"Uploading audio to Gemini ({audio.stat().st_size // 1024} KB, {duration / 60:.0f} min)")
     f = client.files.upload(file=str(audio))
     for _ in range(60):
@@ -281,7 +281,7 @@ class Edit(BaseModel):
 def parse_edit(seg: dict, instruction: str) -> dict:
     from google import genai
     from google.genai import types
-    client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
+    client = genai.Client(api_key=os.environ["GEMINI_API_KEY"], http_options=types.HttpOptions(api_version="v1beta"))
     keep = {k: seg.get(k) for k in ("kind", "start", "end", "language_spoken", "what_is_said_bn",
                                     "overlay_title_bn", "hook_bn", "seo_title", "description_bn", "tags")}
     prompt = EDIT_PROMPT.format(seg=json.dumps(keep, ensure_ascii=False, indent=1), instruction=instruction)
