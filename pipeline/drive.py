@@ -1,0 +1,89 @@
+"""Google Drive folders used as the inbox and the clip queue."""
+import io, json
+from pathlib import Path
+
+from googleapiclient.discovery import build
+from googleapiclient.http import MediaFileUpload, MediaIoBaseDownload
+
+from common import CFG, google_creds, log
+
+FOLDER = "application/vnd.google-apps.folder"
+
+
+class Drive:
+    def __init__(self):
+        self.svc = build("drive", "v3", credentials=google_creds(), cache_discovery=False)
+        self.root = self._folder(CFG["drive_root_folder"], None)
+        self.ids = {k: self._folder(CFG[k], self.root)
+                    for k in ("drive_inbox", "drive_clips", "drive_posted", "drive_rejected", "drive_processed")}
+
+    def _q(self, q, order="createdTime"):
+        out, token = [], None
+        while True:
+            r = self.svc.files().list(q=q, orderBy=order, pageToken=token, pageSize=100,
+                                      fields="nextPageToken, files(id,name,mimeType,size,createdTime)").execute()
+            out += r.get("files", [])
+            token = r.get("nextPageToken")
+            if not token:
+                return out
+
+    def _folder(self, name, parent):
+        safe = name.replace("'", "\\'")
+        q = f"name = '{safe}' and mimeType = '{FOLDER}' and trashed = false"
+        q += f" and '{parent}' in parents" if parent else " and 'root' in parents"
+        found = self._q(q)
+        if found:
+            return found[0]["id"]
+        meta = {"name": name, "mimeType": FOLDER, "parents": [parent] if parent else ["root"]}
+        log(f"Creating Drive folder: {name}")
+        return self.svc.files().create(body=meta, fields="id").execute()["id"]
+
+    def list(self, key, video_only=False):
+        q = f"'{self.ids[key]}' in parents and trashed = false"
+        if video_only:
+            q += " and mimeType contains 'video/'"
+        return self._q(q)
+
+    def download(self, file_id, dest: Path):
+        req = self.svc.files().get_media(fileId=file_id)
+        with open(dest, "wb") as f:
+            dl = MediaIoBaseDownload(f, req, chunksize=64 * 1024 * 1024)
+            done = False
+            while not done:
+                _, done = dl.next_chunk()
+        return dest
+
+    def upload(self, path: Path, key, mime):
+        media = MediaFileUpload(str(path), mimetype=mime, resumable=True)
+        body = {"name": path.name, "parents": [self.ids[key]]}
+        return self.svc.files().create(body=body, media_body=media, fields="id").execute()["id"]
+
+    def move(self, file_id, to_key):
+        parents = self.svc.files().get(fileId=file_id, fields="parents").execute().get("parents", [])
+        self.svc.files().update(fileId=file_id, addParents=self.ids[to_key],
+                                removeParents=",".join(parents), fields="id").execute()
+
+    def read_state(self, name="bot_state.json"):
+        safe = name.replace("'", "\\'")
+        found = self._q(f"name = '{safe}' and '{self.root}' in parents and trashed = false")
+        if not found:
+            return None, {}
+        fid = found[0]["id"]
+        buf = io.BytesIO()
+        dl = MediaIoBaseDownload(buf, self.svc.files().get_media(fileId=fid))
+        done = False
+        while not done:
+            _, done = dl.next_chunk()
+        return fid, json.loads(buf.getvalue().decode("utf-8") or "{}")
+
+    def write_state(self, fid, data, tmp: Path, name="bot_state.json"):
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+        media = MediaFileUpload(str(tmp), mimetype="application/json")
+        if fid:
+            self.svc.files().update(fileId=fid, media_body=media).execute()
+            return fid
+        return self.svc.files().create(body={"name": name, "parents": [self.root]},
+                                       media_body=media, fields="id").execute()["id"]
+
+    def delete(self, file_id):
+        self.svc.files().update(fileId=file_id, body={"trashed": True}).execute()

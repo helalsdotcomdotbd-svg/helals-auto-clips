@@ -1,0 +1,5 @@
+work/
+__pycache__/
+client_secret*.json
+*.mp4
+*.mp3

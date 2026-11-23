@@ -1,0 +1,159 @@
+"""Turn a part of the class video into a branded vertical 9:16 clip."""
+import subprocess
+from pathlib import Path
+
+from common import CFG, ROOT
+
+W, H = 1080, 1920
+FONTS = ROOT / "assets" / "fonts"
+LOGO = ROOT / "assets" / "logo-reverse.png"
+
+
+def ass_color(hex_rgb):
+    h = hex_rgb.lstrip("#")
+    return f"&H00{h[4:6]}{h[2:4]}{h[0:2]}".upper()
+
+
+def ts(t):
+    t = max(t, 0)
+    return f"{int(t // 3600)}:{int(t % 3600 // 60):02d}:{t % 60:05.2f}"
+
+
+def wrap(text, width):
+    words, lines, cur = text.split(), [], ""
+    for w in words:
+        if len(cur) + len(w) + 1 > width and cur:
+            lines.append(cur)
+            cur = w
+        else:
+            cur = (cur + " " + w).strip()
+    if cur:
+        lines.append(cur)
+    return r"\N".join(lines)
+
+
+def layout():
+    zoom = float(CFG.get("video_zoom", 1.0))
+    bw = W - 2 * 64
+    bh = int(bw * 9 / 16 * zoom) // 2 * 2
+    top = 700
+    return bw, bh, top
+
+
+def write_ass(path: Path, title: str, duration: float):
+    font = CFG["font_name"]
+    c = CFG["colors"]
+    white, gold, pill = ass_color(c["text"]), ass_color(c["accent"]), ass_color(c["cta_box"])
+    bw, bh, top = layout()
+    head = f"""[Script Info]
+ScriptType: v4.00+
+PlayResX: {W}
+PlayResY: {H}
+WrapStyle: 2
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Title,{font},84,{white},{white},&H00000000,&H00000000,1,0,0,0,100,100,0,0,1,0,0,8,64,64,320,1
+Style: CTA,{font},50,{white},{white},{pill},{pill},1,0,0,0,100,100,0,0,3,22,0,2,64,64,170,1
+Style: Deco,{font},10,{gold},{gold},&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+"""
+    full = f"{ts(0)},{ts(duration)}"
+    lines = [
+        f"Dialogue: 1,{full},Title,,0,0,0,,{wrap(title, 26)}",
+        f"Dialogue: 1,{full},Deco,,0,0,0,,{{\\pos({W // 2 - 60},{top - 44})\\p1}}m 0 0 l 120 0 120 8 0 8{{\\p0}}",
+        f"Dialogue: 1,{full},CTA,,0,0,0,,{wrap(CFG['call_to_action'], 32)}",
+    ]
+    path.write_text(head + "\n".join(lines) + "\n", encoding="utf-8-sig")
+
+
+def ff_path(p):
+    return str(p).replace("\\", "/").replace(":", r"\:")
+
+
+def render_short(video: Path, start: float, end: float, title: str, out_file: Path):
+    zoom = float(CFG.get("video_zoom", 1.0))
+    bw, bh, top = layout()
+    dur = end - start
+    ass_file = out_file.with_suffix(".ass")
+    write_ass(ass_file, title, dur)
+    bg = CFG["colors"]["background"].lstrip("#")
+    r = 24
+    graph = (
+        f"color=c=0x{bg}:s={W}x{H}:r=30:d={dur:.2f}[bg];"
+        f"color=c=white:s={bw}x{bh}:r=30:d={dur:.2f},format=gray,"
+        f"geq=lum='255*lte(hypot(max(abs(X-W/2)-(W/2-{r}),0),max(abs(Y-H/2)-(H/2-{r}),0)),{r})'[mask];"
+        f"[0:v]scale={int(bw * zoom)}:{bh}:force_original_aspect_ratio=increase,crop={bw}:{bh},setsar=1,format=yuva420p[fg0];"
+        f"[fg0][mask]alphamerge[fg];"
+        f"[bg][fg]overlay=(W-w)/2:{top}:shortest=1[v1];"
+        f"[1:v]scale=440:-1[lg];[v1][lg]overlay=(W-w)/2:120[v2];"
+        f"[v2]ass='{ff_path(ass_file)}':fontsdir='{ff_path(FONTS)}'[v]"
+    )
+    cmd = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+           "-ss", f"{start:.2f}", "-to", f"{end:.2f}", "-i", str(video), "-i", str(LOGO),
+           "-filter_complex", graph, "-map", "[v]", "-map", "0:a?",
+           "-c:v", "libx264", "-preset", "medium", "-crf", "21", "-pix_fmt", "yuv420p", "-r", "30",
+           "-c:a", "aac", "-b:a", "128k", "-af", "loudnorm=I=-14:TP=-1.5:LRA=11",
+           "-movflags", "+faststart", str(out_file)]
+    subprocess.run(cmd, check=True)
+    ass_file.unlink(missing_ok=True)
+    return out_file
+
+
+# ---------- landscape (long) video ----------
+LW, LH = 1920, 1080
+
+
+def write_ass_long(path: Path, title: str, duration: float):
+    font = CFG["font_name"]
+    c = CFG["colors"]
+    white, gold = ass_color(c["text"]), ass_color(c["accent"])
+    deep, pill = ass_color(c["background"]), ass_color(c["cta_box"])
+    head = f"""[Script Info]
+ScriptType: v4.00+
+PlayResX: {LW}
+PlayResY: {LH}
+WrapStyle: 2
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Lower,{font},60,{white},{white},{deep},{deep},1,0,0,0,100,100,0,0,3,26,0,1,80,80,90,1
+Style: CTA,{font},48,{white},{white},{pill},{pill},1,0,0,0,100,100,0,0,3,22,0,2,80,80,70,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+"""
+    t_end = min(8.0, duration)
+    cta_start = max(duration - 12.0, t_end)
+    lines = [
+        f"Dialogue: 1,{ts(0.5)},{ts(t_end)},Lower,,0,0,0,,{{\\fad(400,400)}}{wrap(title, 48)}",
+        f"Dialogue: 1,{ts(cta_start)},{ts(duration)},CTA,,0,0,0,,{{\\fad(400,0)}}{CFG['call_to_action']}",
+    ]
+    path.write_text(head + "\n".join(lines) + "\n", encoding="utf-8-sig")
+
+
+def render_long(video: Path, start: float, end: float, title: str, out_file: Path):
+    dur = end - start
+    ass_file = out_file.with_suffix(".ass")
+    write_ass_long(ass_file, title, dur)
+    bg = CFG["colors"]["background"].lstrip("#")
+    # logo sits on a small brand-green card in the top-right corner (not directly on the busy video)
+    graph = (
+        f"[0:v]scale={LW}:{LH}:force_original_aspect_ratio=decrease,"
+        f"pad={LW}:{LH}:(ow-iw)/2:(oh-ih)/2:color=0x{bg},setsar=1[base];"
+        f"[1:v]scale=300:-1[lg];"
+        f"[base]drawbox=x={LW - 300 - 40 - 36}:y=28:w={300 + 36}:h=126:color=0x{bg}@0.92:t=fill[b2];"
+        f"[b2][lg]overlay={LW - 300 - 40 - 18}:46[v1];"
+        f"[v1]ass='{ff_path(ass_file)}':fontsdir='{ff_path(FONTS)}'[v]"
+    )
+    cmd = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+           "-ss", f"{start:.2f}", "-to", f"{end:.2f}", "-i", str(video), "-i", str(LOGO),
+           "-filter_complex", graph, "-map", "[v]", "-map", "0:a?",
+           "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p", "-r", "30",
+           "-c:a", "aac", "-b:a", "128k", "-af", "loudnorm=I=-16:TP=-1.5:LRA=11",
+           "-movflags", "+faststart", str(out_file)]
+    subprocess.run(cmd, check=True)
+    ass_file.unlink(missing_ok=True)
+    return out_file

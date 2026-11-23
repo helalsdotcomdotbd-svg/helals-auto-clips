@@ -1,0 +1,41 @@
+{
+  "drive_root_folder": "HELAL Auto Clips",
+  "drive_inbox": "1_Upload_Videos_Here",
+  "drive_clips": "2_Clips_For_Approval",
+  "drive_posted": "3_Posted",
+  "drive_rejected": "4_Rejected",
+  "drive_processed": "5_Processed_Class_Videos",
+  "max_segments_per_video": 6,
+  "min_quality_score": 6,
+  "short_min_seconds": 20,
+  "short_max_seconds": 60,
+  "long_min_seconds": 60,
+  "long_max_seconds": 1200,
+  "gemini_model": "gemini-2.5-flash",
+  "video_zoom": 1.25,
+  "font_name": "Hind Siliguri",
+  "colors": {
+    "background": "#143F24",
+    "text": "#FFFFFF",
+    "accent": "#C8A340",
+    "cta_box": "#307A37"
+  },
+  "call_to_action": "ফ্রি ক্লাসে যোগ দিতে WhatsApp করুন: +880 1305-447163",
+  "description_footer": "প্রবাসীদের জন্য ফ্রি ইংলিশ ক্লাস: প্রতি শুক্রবার, বাংলাদেশ সময় রাত ৮টা ও রাত ১২টা।\nযোগ দিতে WhatsApp করুন: +880 1305-447163\nhttps://wa.me/8801305447163\nওয়েবসাইট: helals.com.bd\n\nগ্রামার ছাড়া, মুখে মুখে প্র্যাকটিস করে সহজ ইংরেজি শিখুন। ইনশাআল্লাহ আপনিও পারবেন।",
+  "base_tags": [
+    "HELAL'S English Centre",
+    "Spoken English",
+    "প্রবাসীদের জন্য ইংলিশ",
+    "Probashi",
+    "গ্রামার ছাড়া ইংরেজি",
+    "মুখে মুখে ইংরেজি"
+  ],
+  "base_hashtags": [
+    "#HELALSEnglishCentre",
+    "#SpokenEnglish",
+    "#প্রবাসী"
+  ],
+  "upload_to_youtube": true,
+  "youtube_privacy": "public",
+  "upload_to_facebook": true
+}

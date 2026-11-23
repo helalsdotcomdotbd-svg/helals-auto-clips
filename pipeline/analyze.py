@@ -1,0 +1,207 @@
+"""Gemini listens to the whole class (Bangla + English), finds every good part,
+decides Short (vertical) or Long (landscape, full conversation), and writes
+honest, SEO-friendly titles, descriptions and tags."""
+import json, os, re, subprocess, time
+from pathlib import Path
+from typing import List
+
+from pydantic import BaseModel
+
+from common import CFG, log
+
+PROMPT = """You are the video editor and YouTube/Facebook SEO expert for HELAL'S English Centre,
+a Bangladeshi spoken-English school. The audience: Bangladeshi expatriates (প্রবাসী) in the Middle East,
+Malaysia, Singapore, Europe, and people planning to go abroad, who want to speak simple English for work
+and daily life, without memorising grammar. Most viewers watch on mobile and search in Bangla or Banglish.
+
+The attached audio is a recorded online class. People speak Bangla, English or a mix.
+Listen to the WHOLE recording carefully before answering.
+
+TASK: Find EVERY part of good quality (up to {max_n}). Two kinds:
+
+A) "long" = the COMPLETE practice/conversation between the teacher and ONE student, from where that
+   student's turn starts (greeting / being called) to where it clearly ends. Keep it whole, do not cut
+   the middle. {long_min}-{long_max} seconds. Use this when a student practises speaking for a while.
+B) "short" = one strong highlight of {short_min}-{short_max} seconds for vertical Shorts/Reels:
+   a student speaking English confidently, the teacher teaching one useful sentence for work/shop/hospital/
+   airport/life abroad with its Bangla explanation, or a real testimonial. It must make sense on its own.
+   A short may come from inside a long part.
+
+Avoid: silence, connection problems, roll call, admin or payment talk, personal phone numbers,
+chit-chat without context. Every part must start at the beginning of a sentence and end after a complete thought.
+
+For EACH part return:
+- kind: "short" or "long"
+- start, end: exact timestamps in the recording, "MM:SS" or "H:MM:SS"
+- language_spoken: "English", "Bangla" or "Mixed" (what is ACTUALLY spoken in this part)
+- speaker: "student", "teacher" or "both"
+- what_is_said_bn: 1-3 Bangla sentences describing accurately what happens
+- quality_score: 1-10 (how engaging and useful for the audience)
+- overlay_title_bn: max 40 characters, Bangla hook text shown ON the video
+- seo_title: YouTube/Facebook title. Long: max 90 characters; short: max 70 characters. Put the main search
+  phrase first. Natural Bangla with 1-2 common English search words where they fit (e.g. Spoken English,
+  English Speaking Practice, প্রবাসীদের জন্য ইংলিশ). Must be true to the content.
+- description_bn: 2-4 lines in Bangla, specific to THIS part (what the viewer will learn/see), with search
+  phrases used naturally. Do not include phone numbers or links (added automatically).
+- tags: 8-15 search tags (Bangla and English/Banglish) that this audience really types,
+  e.g. "spoken english bangla", "ইংরেজিতে কথা বলা", "প্রবাসী ইংলিশ", "english for work abroad".
+- hashtags: 3-5 hashtags without spaces.
+
+STRICT HONESTY RULES (titles, overlay, description):
+- 100% true to what is said in that part. Never invent facts.
+- Say a student is "speaking English" ONLY if language_spoken is "English" or mostly English AND a student speaks.
+- Do not mention durations ("3 months"), names, countries or results unless clearly said in that part.
+- Simple spoken Bangla, respectful "আপনি". Never use the word "ভাই". No fake urgency, no clickbait lies, no emojis.
+If nothing is good, return an empty list.
+"""
+
+
+class Segment(BaseModel):
+    kind: str
+    start: str
+    end: str
+    language_spoken: str
+    speaker: str
+    what_is_said_bn: str
+    quality_score: int
+    overlay_title_bn: str
+    seo_title: str
+    description_bn: str
+    tags: List[str]
+    hashtags: List[str]
+
+
+class Result(BaseModel):
+    segments: List[Segment]
+
+
+def to_seconds(ts: str) -> float:
+    sec = 0.0
+    for p in re.findall(r"\d+(?:\.\d+)?", ts):
+        sec = sec * 60 + float(p)
+    return sec
+
+
+def extract_audio(video: Path, out: Path):
+    subprocess.run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", str(video),
+                    "-vn", "-ac", "1", "-ar", "16000", "-b:a", "32k", str(out)], check=True)
+    return out
+
+
+def silences(audio: Path):
+    """List of (start, end) pauses, used to cut exactly between sentences."""
+    p = subprocess.run(["ffmpeg", "-hide_banner", "-i", str(audio), "-af",
+                        "silencedetect=noise=-32dB:d=0.35", "-f", "null", "-"],
+                       capture_output=True, text=True)
+    starts = [float(x) for x in re.findall(r"silence_start: ([\d.]+)", p.stderr)]
+    ends = [float(x) for x in re.findall(r"silence_end: ([\d.]+)", p.stderr)]
+    return list(zip(starts, ends))
+
+
+def snap(st, en, pauses):
+    near_start = [e for s, e in pauses if st - 3 <= e <= st + 1.5]
+    if near_start:
+        st = max(min(near_start, key=lambda e: abs(e - st)) - 0.2, 0)
+    near_end = [s for s, e in pauses if en - 1.5 <= s <= en + 3]
+    if near_end:
+        en = min(near_end, key=lambda s: abs(s - en)) + 0.3
+    return st, en
+
+
+def find_segments(video: Path, duration: float):
+    from google import genai
+    from google.genai import types
+
+    audio = extract_audio(video, video.with_suffix(".mp3"))
+    pauses = silences(audio)
+    client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
+    log(f"Uploading audio to Gemini ({audio.stat().st_size // 1024} KB, {duration / 60:.0f} min)")
+    f = client.files.upload(file=str(audio))
+    for _ in range(60):
+        f = client.files.get(name=f.name)
+        if f.state and f.state.name == "ACTIVE":
+            break
+        time.sleep(5)
+    prompt = PROMPT.format(max_n=CFG["max_segments_per_video"],
+                           short_min=CFG["short_min_seconds"], short_max=CFG["short_max_seconds"],
+                           long_min=CFG["long_min_seconds"], long_max=CFG["long_max_seconds"])
+    model = os.environ.get("GEMINI_MODEL") or CFG["gemini_model"]
+    resp = None
+    for attempt in range(4):
+        try:
+            resp = client.models.generate_content(
+                model=model, contents=[f, prompt],
+                config=types.GenerateContentConfig(response_mime_type="application/json",
+                                                   response_schema=Result, temperature=0.2))
+            break
+        except Exception as e:
+            log(f"Gemini error (try {attempt + 1}): {e}")
+            time.sleep(60 * (attempt + 1))
+    try:
+        client.files.delete(name=f.name)
+    except Exception:
+        pass
+    if resp is None:
+        raise RuntimeError("Gemini did not answer")
+
+    out = []
+    for s in json.loads(resp.text).get("segments", []):
+        kind = "long" if s["kind"].lower().startswith("l") else "short"
+        st, en = snap(to_seconds(s["start"]), min(to_seconds(s["end"]), duration), pauses)
+        lo, hi = CFG[f"{kind}_min_seconds"], CFG[f"{kind}_max_seconds"]
+        length = en - st
+        if s["quality_score"] < CFG["min_quality_score"] or length < lo * 0.75 or st < 0:
+            log(f"  skipped: {kind} {s['start']}-{s['end']} score {s['quality_score']}")
+            continue
+        if length > hi:
+            en = st + hi
+        out.append({**s, "kind": kind, "start_s": round(st, 2), "end_s": round(en, 2)})
+    log(f"Gemini found {len(out)} good parts")
+    for s in out:
+        log(f"  [{s['kind']}] {s['start']}-{s['end']} ({s['language_spoken']}, {s['quality_score']}/10) {s['seo_title']}")
+    return out
+
+
+EDIT_PROMPT = """You help the teacher of HELAL'S English Centre fix a video clip that was cut from a class recording.
+Current clip (JSON):
+{seg}
+
+The teacher wrote this change request (usually Bangla, maybe voice-typed with mistakes):
+"{instruction}"
+
+Return JSON with ONLY what must change:
+- start_shift_s: seconds to move the START (negative = start earlier, positive = later). 0 if unchanged.
+- end_shift_s: seconds to move the END (positive = end later). 0 if unchanged.
+- kind: "short" or "long" if the teacher wants the type changed, else "".
+- overlay_title_bn, seo_title, description_bn: new text if the teacher asked to change it (use the teacher's
+  wording when given; keep the same honesty and SEO rules: true to the content, never the word "ভাই"), else "".
+- tags: new full tag list if asked, else [].
+- reply_bn: one short Bangla sentence telling the teacher what you changed.
+If the request is vague like "আরেকটু আগে থেকে", use about 5-10 seconds.
+"""
+
+
+class Edit(BaseModel):
+    start_shift_s: float
+    end_shift_s: float
+    kind: str
+    overlay_title_bn: str
+    seo_title: str
+    description_bn: str
+    tags: List[str]
+    reply_bn: str
+
+
+def parse_edit(seg: dict, instruction: str) -> dict:
+    from google import genai
+    from google.genai import types
+    client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
+    keep = {k: seg.get(k) for k in ("kind", "start", "end", "language_spoken", "what_is_said_bn",
+                                    "overlay_title_bn", "seo_title", "description_bn", "tags")}
+    prompt = EDIT_PROMPT.format(seg=json.dumps(keep, ensure_ascii=False, indent=1), instruction=instruction)
+    model = os.environ.get("GEMINI_MODEL") or CFG["gemini_model"]
+    resp = client.models.generate_content(
+        model=model, contents=prompt,
+        config=types.GenerateContentConfig(response_mime_type="application/json",
+                                           response_schema=Edit, temperature=0.2))
+    return json.loads(resp.text)

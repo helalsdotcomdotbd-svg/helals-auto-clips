@@ -1,0 +1,294 @@
+"""Runs every hour on GitHub.
+ 1. Read Telegram: button presses (Approve / Cancel / Re-edit) and the teacher's edit instructions.
+ 2. Approved clips  -> upload to YouTube + Facebook, send the links back on Telegram.
+    Cancelled clips -> moved to 4_Rejected.
+    Edit requests   -> Gemini turns the instruction into changes, the clip is re-made and sent again.
+ 3. New class video in Drive 1_Upload_Videos_Here -> Gemini finds every good part -> Short/Long videos
+    are made, saved in 2_Clips_For_Approval and sent to Telegram with the three buttons.
+
+python run.py            -> everything
+python run.py --check    -> only print whether there is work (used to skip the heavy setup)
+"""
+import html, os, re, subprocess, sys, time
+from pathlib import Path
+
+from common import CFG, WORK, log
+import telegram as tg
+
+PENDING, AWAIT_EDIT, EDIT_REQ, APPROVED, POSTED, CANCELLED, ERROR = (
+    "pending", "awaiting_edit", "edit_requested", "approved", "posted", "cancelled", "error")
+
+
+# ---------- helpers ----------
+def probe(path: Path):
+    out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                          "stream=width,height:format=duration", "-of", "default=nw=1", str(path)],
+                         capture_output=True, text=True, check=True).stdout
+    d = dict(line.split("=", 1) for line in out.split() if "=" in line)
+    return float(d.get("duration", 0)), int(d.get("width", 0) or 0), int(d.get("height", 0) or 0)
+
+
+def fmt_len(sec):
+    sec = int(round(sec))
+    return f"{sec // 60}:{sec % 60:02d}"
+
+
+def telegram_copy(path: Path, kind: str) -> Path:
+    """Telegram bots can send max 50 MB. Long videos get a smaller preview copy."""
+    if path.stat().st_size < 45 * 1024 * 1024:
+        return path
+    dur, _, _ = probe(path)
+    kbps = max(int(44 * 8 * 1024 / max(dur, 1)) - 64, 150)
+    out = path.with_name(path.stem + "_preview.mp4")
+    scale = "-2:480" if kind == "long" else "480:-2"
+    subprocess.run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", str(path),
+                    "-vf", f"scale={scale}", "-c:v", "libx264", "-preset", "veryfast", "-b:v", f"{kbps}k",
+                    "-maxrate", f"{kbps}k", "-bufsize", f"{kbps * 2}k", "-c:a", "aac", "-b:a", "48k",
+                    "-movflags", "+faststart", str(out)], check=True)
+    return out
+
+
+def caption(c, note=""):
+    s = c["seg"]
+    kind = "📱 Short (খাড়া)" if s["kind"] == "short" else "🖥 Long (বড়, আড়াআড়ি)"
+    link = f'https://drive.google.com/file/d/{c["file_id"]}/view'
+    text = (f"<b>{html.escape(s['seo_title'])}</b>\n"
+            f"{kind} · {fmt_len(s['end_s'] - s['start_s'])} · {html.escape(s['language_spoken'])}\n\n"
+            f"🎬 {html.escape(s['what_is_said_bn'])}\n\n"
+            f"📝 {html.escape(s['description_bn'][:300])}\n"
+            f"🏷 {html.escape(', '.join(s['tags'][:8]))}\n"
+            f"📂 {html.escape(c['source_name'])} ({s['start']}-{s['end']}) · <a href=\"{link}\">Drive</a>")
+    if note:
+        text = f"{note}\n\n{text}"
+    return text
+
+
+# ---------- making clips ----------
+def render_clip(src: Path, seg: dict, out: Path):
+    from render import render_short, render_long
+    fn = render_short if seg["kind"] == "short" else render_long
+    return fn(src, seg["start_s"], seg["end_s"], seg["overlay_title_bn"], out)
+
+
+def send_for_approval(cid, c, src_local: Path, drive, note=""):
+    out = WORK / f"{cid}.mp4"
+    render_clip(src_local, c["seg"], out)
+    c["file_id"] = drive.upload(out, "drive_clips", "video/mp4")
+    prev = telegram_copy(out, c["seg"]["kind"])
+    dur, w, h = probe(prev)
+    c["msg_id"] = tg.send_video(prev, caption(c, note), tg.buttons(cid), width=w, height=h, duration=int(dur))
+    c["status"] = PENDING
+    for p in {out, prev}:
+        p.unlink(missing_ok=True)
+
+
+def make_new(drive, state):
+    from analyze import find_segments
+    videos = drive.list("drive_inbox", video_only=True)
+    if not videos:
+        return
+    v = videos[0]
+    log(f"Processing {v['name']} ({int(v.get('size', 0)) // (1024 * 1024)} MB)")
+    src = drive.download(v["id"], WORK / ("source" + Path(v["name"]).suffix))
+    dur, _, _ = probe(src)
+    segments = find_segments(src, dur)
+    drive.move(v["id"], "drive_processed")
+    if not segments:
+        tg.send_message(f"ℹ️ <b>{html.escape(v['name'])}</b> ক্লাসে ভালো কোনো অংশ পাওয়া যায়নি।")
+    else:
+        tg.send_message(f"🎓 <b>{html.escape(v['name'])}</b> থেকে {len(segments)}টি ভিডিও বানানো হয়েছে। "
+                        f"প্রতিটা দেখে বাটন চাপুন।")
+    stamp = time.strftime("%y%m%d%H%M")
+    for i, seg in enumerate(segments, 1):
+        cid = f"{stamp}{i:02d}"
+        c = {"seg": seg, "source_id": v["id"], "source_name": v["name"], "created": time.strftime("%Y-%m-%d")}
+        try:
+            send_for_approval(cid, c, src, drive)
+        except Exception as e:
+            log(f"clip {cid} failed: {e}")
+            c["status"] = ERROR
+        state["clips"][cid] = c
+        save(drive, state)
+    src.unlink(missing_ok=True)
+
+
+def redo_edits(drive, state):
+    from analyze import parse_edit
+    todo = [(cid, c) for cid, c in state["clips"].items() if c["status"] == EDIT_REQ]
+    if not todo:
+        return
+    cache = {}
+    for cid, c in todo:
+        seg = c["seg"]
+        try:
+            e = parse_edit(seg, c.get("edit_text", ""))
+            if e.get("kind") in ("short", "long"):
+                seg["kind"] = e["kind"]
+            for k in ("overlay_title_bn", "seo_title", "description_bn"):
+                if e.get(k):
+                    seg[k] = e[k]
+            if e.get("tags"):
+                seg["tags"] = e["tags"]
+            if c["source_id"] not in cache:
+                src = WORK / f"src_{c['source_id']}.mp4"
+                cache[c["source_id"]] = drive.download(c["source_id"], src)
+            src = cache[c["source_id"]]
+            total, _, _ = probe(src)
+            seg["start_s"] = round(max(0.0, seg["start_s"] + float(e.get("start_shift_s") or 0)), 2)
+            seg["end_s"] = round(min(total, seg["end_s"] + float(e.get("end_shift_s") or 0)), 2)
+            if seg["end_s"] - seg["start_s"] < 5:
+                raise ValueError("clip became too short")
+            seg["start"], seg["end"] = fmt_len(seg["start_s"]), fmt_len(seg["end_s"])
+            old = c.get("file_id")
+            new_id = f"{cid}e"
+            state["clips"].pop(cid)
+            state["clips"][new_id] = c
+            send_for_approval(new_id, c, src, drive, note=f"✏️ নতুন সংস্করণ: {html.escape(e.get('reply_bn', ''))}")
+            if old:
+                drive.delete(old)
+        except Exception as ex:
+            log(f"edit {cid} failed: {ex}")
+            c["status"] = PENDING
+            tg.send_message(f"⚠️ এডিট করা যায়নি ({html.escape(str(ex))[:200]})। আবার Re-edit চাপুন।",
+                            reply_to=c.get("msg_id"))
+        save(drive, state)
+    for p in cache.values():
+        p.unlink(missing_ok=True)
+
+
+# ---------- publishing ----------
+def publish_approved(drive, state):
+    import publish as pub
+    for cid, c in list(state["clips"].items()):
+        if c["status"] != APPROVED:
+            continue
+        s = c["seg"]
+        tags = list(dict.fromkeys(s["tags"] + CFG["base_tags"]))
+        while tags and len(",".join(tags)) > 480:
+            tags.pop()
+        hashtags = " ".join(dict.fromkeys([h if h.startswith("#") else "#" + h for h in s["hashtags"]]
+                                          + CFG["base_hashtags"]))
+        desc = f"{s['description_bn']}\n\n{CFG['description_footer']}\n\n{hashtags}"
+        local = drive.download(c["file_id"], WORK / f"pub_{cid}.mp4")
+        links = c.setdefault("links", {})
+        errors = []
+        for name, enabled, fn in (("YouTube", CFG["upload_to_youtube"], pub.youtube),
+                                  ("Facebook", CFG["upload_to_facebook"], pub.facebook)):
+            if not enabled or links.get(name):
+                continue
+            try:
+                links[name] = fn(local, s["kind"], s["seo_title"], desc, tags)
+                log(f"{cid} {name} OK {links[name]}")
+            except Exception as e:
+                body = getattr(getattr(e, "response", None), "text", "") or ""
+                errors.append(f"{name}: {e} {body[:200]}")
+        local.unlink(missing_ok=True)
+        done = "\n".join(f"{k}: {v}" for k, v in links.items())
+        if errors:
+            c["status"] = ERROR
+            tg.edit_caption(c["msg_id"], caption(c, "⚠️ আপলোডে সমস্যা হয়েছে। আবার চেষ্টা করতে Approve চাপুন।"),
+                            tg.buttons(cid))
+            tg.send_message("⚠️ " + html.escape("\n".join(errors))[:1500] + ("\n\n" + done if done else ""),
+                            reply_to=c["msg_id"])
+        else:
+            c["status"] = POSTED
+            drive.move(c["file_id"], "drive_posted")
+            tg.edit_caption(c["msg_id"], caption(c, "✅ আপলোড হয়েছে"))
+            tg.send_message("✅ আপলোড হয়েছে\n" + html.escape(done), reply_to=c["msg_id"])
+        save(drive, state)
+
+
+# ---------- reading Telegram ----------
+def read_telegram(drive, state):
+    allowed = str(tg.chat_id())
+    updates = tg.get_updates(state.get("tg_offset", 0))
+    for u in updates:
+        state["tg_offset"] = u["update_id"] + 1
+        cb = u.get("callback_query")
+        msg = u.get("message")
+        if cb:
+            if str(cb["message"]["chat"]["id"]) != allowed:
+                continue
+            action, _, cid = cb.get("data", "").partition(":")
+            c = state["clips"].get(cid)
+            if not c or c["status"] in (POSTED, CANCELLED):
+                tg.answer(cb["id"], "এই ভিডিওর কাজ আগেই শেষ হয়েছে")
+                continue
+            if action == "ap":
+                c["status"] = APPROVED
+                tg.answer(cb["id"], "আপলোড হচ্ছে...")
+                tg.edit_caption(c["msg_id"], caption(c, "⏳ Approve করা হয়েছে, আপলোড হচ্ছে..."))
+            elif action == "cx":
+                c["status"] = CANCELLED
+                tg.answer(cb["id"], "বাদ দেওয়া হলো")
+                try:
+                    drive.move(c["file_id"], "drive_rejected")
+                except Exception as e:
+                    log(f"move rejected failed: {e}")
+                tg.edit_caption(c["msg_id"], caption(c, "❌ Cancel করা হয়েছে"))
+            elif action == "re":
+                c["status"] = AWAIT_EDIT
+                tg.answer(cb["id"])
+                c["prompt_id"] = tg.send_message(
+                    "✏️ কী বদলাতে চান, এই মেসেজের <b>Reply</b> দিয়ে লিখে পাঠান।\n"
+                    "যেমন: \"শিরোনাম হবে ...\", \"৫ সেকেন্ড আগে থেকে শুরু করো\", \"শেষটা আরেকটু পরে\", "
+                    "\"এটা বড় ভিডিও বানাও\"",
+                    markup={"force_reply": True}, reply_to=c["msg_id"])
+        elif msg and str(msg["chat"]["id"]) == allowed and msg.get("text"):
+            text = msg["text"].strip()
+            if text.startswith("/"):
+                if text.startswith("/status"):
+                    counts = {}
+                    for c in state["clips"].values():
+                        counts[c["status"]] = counts.get(c["status"], 0) + 1
+                    tg.send_message("📊 " + ", ".join(f"{k}: {v}" for k, v in counts.items()) or "কিছু নেই")
+                continue
+            reply_to = (msg.get("reply_to_message") or {}).get("message_id")
+            target = None
+            for cid, c in state["clips"].items():
+                if c["status"] == AWAIT_EDIT and reply_to in (c.get("prompt_id"), c.get("msg_id")):
+                    target = c
+            if not target:  # no reply used: take the latest clip waiting for an edit
+                waiting = [c for c in state["clips"].values() if c["status"] == AWAIT_EDIT]
+                target = waiting[-1] if waiting else None
+            if target:
+                target["edit_text"] = text
+                target["status"] = EDIT_REQ
+                tg.send_message("👍 পেয়েছি, নতুন করে বানিয়ে পাঠাচ্ছি।", reply_to=msg["message_id"])
+    save(drive, state)
+
+
+# ---------- state ----------
+_STATE_ID = None
+
+
+def save(drive, state):
+    global _STATE_ID
+    _STATE_ID = drive.write_state(_STATE_ID, state, WORK / "state.json")
+
+
+def main():
+    global _STATE_ID
+    from drive import Drive
+    drive = Drive()
+    _STATE_ID, state = drive.read_state()
+    state.setdefault("clips", {})
+    state.setdefault("tg_offset", 0)
+
+    if "--check" in sys.argv:
+        pending_updates = tg.get_updates(state["tg_offset"])
+        busy = (pending_updates or drive.list("drive_inbox", video_only=True)
+                or any(c["status"] in (APPROVED, EDIT_REQ) for c in state["clips"].values()))
+        print(f"work={'true' if busy else 'false'}")
+        with open(os.environ.get("GITHUB_OUTPUT", os.devnull), "a") as f:
+            f.write(f"work={'true' if busy else 'false'}\n")
+        return
+
+    read_telegram(drive, state)
+    publish_approved(drive, state)
+    redo_edits(drive, state)
+    make_new(drive, state)
+
+
+if __name__ == "__main__":
+    main()
