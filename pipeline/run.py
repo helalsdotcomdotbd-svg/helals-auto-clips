@@ -101,11 +101,20 @@ def make_new(drive, state):
     videos = drive.list("drive_inbox", video_only=True)
     if not videos:
         return
+    if time.time() < state.get("gemini_wait_until", 0):
+        log("Gemini free limit reached earlier; waiting before the next class.")
+        return
     v = videos[0]
     log(f"Processing {v['name']} ({int(v.get('size', 0)) // (1024 * 1024)} MB)")
     src = drive.download(v["id"], WORK / ("source" + Path(v["name"]).suffix))
     dur, _, _ = probe(src)
-    segments = find_segments(src, dur)
+    try:
+        segments = find_segments(src, dur)
+    except RuntimeError as e:
+        src.unlink(missing_ok=True)
+        state["gemini_wait_until"] = time.time() + 3 * 3600  # try this class again in 3 hours
+        log(f"{e}; will try again in 3 hours")
+        return
     drive.move(v["id"], "drive_processed")
     if not segments:
         tg.send_message(f"ℹ️ <b>{html.escape(v['name'])}</b> ক্লাসে ভালো কোনো অংশ পাওয়া যায়নি।")
@@ -469,7 +478,8 @@ def main():
         pending_updates = tg.get_updates(state["tg_offset"])
         log(f"Telegram updates waiting: {len(pending_updates)}")
         busy = bool(pending_updates
-                    or (tg.CHAT_ID and drive.list("drive_inbox", video_only=True))
+                    or (tg.CHAT_ID and time.time() >= state.get("gemini_wait_until", 0)
+                        and drive.list("drive_inbox", video_only=True))
                     or any(c["status"] == EDIT_REQ for c in state["clips"].values())
                     or any(r["status"] == "ready" for r in state.get("requests", {}).values())
                     or any(c.get("source_id") not in state.get("sources", {}) for c in state["clips"].values())

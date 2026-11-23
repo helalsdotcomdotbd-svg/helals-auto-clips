@@ -162,7 +162,7 @@ def find_segments(video: Path, duration: float, request: str = ""):
     # Long classes are heard in ~20 minute pieces, so the whole class gets equal attention.
     piece, overlap = 20 * 60, 60
     starts = [0.0] if duration <= 25 * 60 else [float(x) for x in range(0, int(duration - overlap), piece - overlap)]
-    found = []
+    found, failed = [], 0
     for n, off in enumerate(starts, 1):
         length = duration if len(starts) == 1 else min(piece, duration - off)
         chunk = audio.with_name(f"piece_{n}.mp3")
@@ -184,28 +184,37 @@ def find_segments(video: Path, duration: float, request: str = ""):
             prompt += (f"\nNOTE: this audio is piece {n} of {len(starts)} of a longer class. Give timestamps from "
                        f"the start of THIS audio piece. If nothing in this piece fits, return an empty list.")
         resp = None
+        models = [model] + [m for m in CFG.get("gemini_fallback_models", []) if m != model]
         for attempt in range(4):
+            m = models[min(attempt // 2, len(models) - 1)]  # 2 tries on the main model, then the backup
             try:
                 resp = client.models.generate_content(
-                    model=model, contents=[f, prompt],
+                    model=m, contents=[f, prompt],
                     config=types.GenerateContentConfig(response_mime_type="application/json",
                                                        response_schema=Result, temperature=0.2))
                 break
             except Exception as e:
-                log(f"Gemini error (try {attempt + 1}): {e}")
-                time.sleep(60 * (attempt + 1))
+                log(f"Gemini error ({m}, try {attempt + 1}): {str(e)[:160]}")
+                time.sleep(45 * (attempt + 1))
         try:
             client.files.delete(name=f.name)
         except Exception:
             pass
         chunk.unlink(missing_ok=True)
         if resp is None:
-            raise RuntimeError("Gemini did not answer")
+            failed += 1
+            log(f"  part {n} skipped: Gemini did not answer")
+            continue
         for seg in json.loads(resp.text).get("segments", []):
             seg["_st"] = to_seconds(seg["start"]) + off
             seg["_en"] = min(to_seconds(seg["end"]) + off, off + length)
             found.append(seg)
-        time.sleep(4)
+        if n < len(starts):
+            time.sleep(30)  # free tier: stay under the tokens-per-minute limit
+    if failed == len(starts):
+        raise RuntimeError("Gemini did not answer (busy or daily free limit reached)")
+    if failed:
+        log(f"  {failed} of {len(starts)} parts could not be heard this time")
 
     out = []
     for s in found:

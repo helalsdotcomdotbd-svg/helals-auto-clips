@@ -60,5 +60,8 @@
   "brand_system": "System B (B-1.4): Noto Sans Bengali, Deep Green bg, gold only for accent bar + CTA pill, reverse logo top-left; WhatsApp stays the System A number by founder's decision 2026-11-23",
   "reprocess": [
     "2026-10-16 21-24-41.mp4"
+  ],
+  "gemini_fallback_models": [
+    "gemini-2.5-flash-lite"
   ]
 }
