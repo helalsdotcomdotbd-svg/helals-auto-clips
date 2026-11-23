@@ -159,6 +159,7 @@ def redo_edits(drive, state):
 # ---------- publishing ----------
 def publish_approved(drive, state):
     import publish as pub
+    pub.FB_STATE = state
     for cid, c in list(state["clips"].items()):
         if c["status"] != APPROVED:
             continue
