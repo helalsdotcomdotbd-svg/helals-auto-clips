@@ -53,7 +53,7 @@ def caption(c, note=""):
     kind = "📱 Short (খাড়া)" if s["kind"] == "short" else "🖥 Long (বড়, আড়াআড়ি)"
     link = f'https://drive.google.com/file/d/{c["file_id"]}/view'
     text = (f"<b>{html.escape(s['seo_title'])}</b>\n"
-            f"{kind} · {fmt_len(s['end_s'] - s['start_s'])} · {html.escape(s['language_spoken'])}\n\n"
+            f"{kind} · {fmt_len(clip_len(s))}{' · ✂️ ' + str(len(s['cuts'])) + 'টি দুর্বল অংশ কাটা' if s.get('cuts') else ''} · {html.escape(s['language_spoken'])}\n\n"
             f"🎬 {html.escape(s['what_is_said_bn'])}\n\n"
             f"📝 {html.escape(s['description_bn'][:300])}\n"
             f"🏷 {html.escape(', '.join(s['tags'][:8]))}\n"
@@ -95,7 +95,13 @@ def explain_error(name, err):
 def render_clip(src: Path, seg: dict, out: Path):
     from render import render_short, render_long
     fn = render_short if seg["kind"] == "short" else render_long
-    return fn(src, seg["start_s"], seg["end_s"], seg["overlay_title_bn"], out, seg.get("hook_bn", ""))
+    return fn(src, seg["start_s"], seg["end_s"], seg["overlay_title_bn"], out, seg.get("hook_bn", ""),
+              seg.get("cuts"))
+
+
+def clip_len(seg):
+    from render import keep_ranges
+    return sum(b - a for a, b in keep_ranges(seg["start_s"], seg["end_s"], seg.get("cuts")))
 
 
 def send_for_approval(cid, c, src_local: Path, drive, note=""):

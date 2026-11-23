@@ -299,10 +299,22 @@ Return:
 - overlay_title_bn, hook_bn, seo_title, description_bn: the corrected text (repeat the same text if it is already
   correct; keep the same length limits, SEO style and honesty rules)
 - problem_bn: one short Bangla sentence about what you corrected, or "" if nothing
+- cut_out: the weak bits INSIDE this clip that should be cut away so only the best remains (jump cuts):
+  long silences or pauses (over ~1.5 s), "hello, can you hear me", connection problems, off-topic or admin
+  talk, coughing, someone not answering, repeated false starts, boring waiting. Give seconds from the START
+  of this audio (start_s, end_s). Cut only whole pauses or whole sentences, never in the middle of a word or
+  of a good answer, keep the conversation understandable, and keep at least 70% of the clip.
+  Empty list if the clip is already tight.
 """
 
 
+class Cut(BaseModel):
+    start_s: float
+    end_s: float
+
+
 class Verify(BaseModel):
+    cut_out: List[Cut]
     keep: bool
     quality_score: int
     what_is_said_bn: str
@@ -311,6 +323,26 @@ class Verify(BaseModel):
     seo_title: str
     description_bn: str
     problem_bn: str
+
+
+def clean_cuts(seg, raw):
+    """Gemini's cut list (seconds from clip start) -> safe absolute [start, end] pairs in the source video."""
+    st, en = seg["start_s"], seg["end_s"]
+    out = []
+    for c in sorted(raw, key=lambda c: c.get("start_s", 0)):
+        a, b = st + float(c.get("start_s", 0)), st + float(c.get("end_s", 0))
+        a, b = max(a, st + 0.5), min(b, en - 0.5)  # never cut the very first / last moment
+        if b - a < 1.0:
+            continue
+        if out and a <= out[-1][1] + 0.3:
+            out[-1][1] = max(out[-1][1], b)
+        else:
+            out.append([round(a, 2), round(b, 2)])
+    removed = sum(b - a for a, b in out)
+    total = en - st
+    if removed > 0.3 * total or total - removed < (15 if seg.get("kind") == "short" else 40):
+        return []  # too much would be lost: keep the clip as it is
+    return out
 
 
 def verify_segments(client, model, audio: Path, segs, requested=False):
@@ -344,6 +376,9 @@ def verify_segments(client, model, audio: Path, segs, requested=False):
             if v.get(k):
                 s[k] = v[k]
         s["quality_score"] = v["quality_score"]
+        s["cuts"] = clean_cuts(s, v.get("cut_out") or [])
+        if s["cuts"]:
+            log(f"  {len(s['cuts'])} weak bits cut out ({sum(b - a for a, b in s['cuts']):.0f} s)")
         if v.get("problem_bn"):
             log(f"  corrected part {i + 1}: {v['problem_bn']}")
         keep.append(s)

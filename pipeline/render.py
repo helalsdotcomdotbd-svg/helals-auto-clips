@@ -50,11 +50,24 @@ def end_card_lines(w, h, duration, deep, white, gold, style):
     return out
 
 
-def hook_line(hook, x, y, style):
+def hook_line(hook, x, y, style, panel_w, size, panel_color, bar_color):
+    """Big opening title: one solid brand panel with a gold bar on top, text pops in (80% -> 105% -> 100%)."""
     n = float(CFG.get("hook_seconds", 3))
     if not hook:
         return []
-    return [f"Dialogue: 4,{ts(0)},{ts(n)},{style},,0,0,0,,{{\\an5\\pos({x},{y})\\fad(0,250)}}{hook}"]
+    lines = hook.count(r"\N") + 1
+    lh = int(size * 1.5)
+    ph = lines * lh + int(size * 0.7)
+    x0, y0 = x - panel_w // 2, y - ph // 2
+    t0, t1 = ts(0), ts(n)
+    pop = "\\fscx80\\fscy80\\t(0,160,\\fscx105\\fscy105)\\t(160,260,\\fscx100\\fscy100)"
+    return [
+        f"Dialogue: 3,{t0},{t1},{style},,0,0,0,,{{\\an7\\pos({x0},{y0})\\1c{panel_color}\\1a&H10&\\bord0\\shad0"
+        f"\\fad(0,250)\\p1}}m 0 0 l {panel_w} 0 {panel_w} {ph} 0 {ph}{{\\p0}}",
+        f"Dialogue: 3,{t0},{t1},{style},,0,0,0,,{{\\an7\\pos({x0},{y0})\\1c{bar_color}\\bord0\\shad0"
+        f"\\fad(0,250)\\p1}}m 0 0 l {panel_w} 0 {panel_w} 12 0 12{{\\p0}}",
+        f"Dialogue: 4,{t0},{t1},{style},,0,0,0,,{{\\an5\\pos({x},{y + 6}){pop}\\fad(0,250)}}{hook}",
+    ]
 
 
 def layout():
@@ -69,7 +82,7 @@ def write_ass(path: Path, title: str, duration: float, hook: str = ""):
     font = CFG["font_name"]
     c = CFG["colors"]
     white, gold, pill = ass_color(c["text"]), ass_color(c["accent"]), ass_color(c["cta_box"])
-    ctat, hookbox = ass_color(c.get("cta_text", "#143F24")), ass_color(c.get("hook_box", c["background"]), "30")
+    ctat, hookbox = ass_color(c.get("cta_text", "#143F24")), ass_color(c.get("hook_box", c["background"]), "18")
     bw, bh, top = layout()
     head = f"""[Script Info]
 ScriptType: v4.00+
@@ -79,10 +92,10 @@ WrapStyle: 2
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Title,{font},80,{white},{white},&H00000000,&H00000000,1,0,0,0,100,100,0,0,1,0,0,8,72,72,430,1
+Style: Title,{font},90,{white},{white},&H00000000,&H00000000,1,0,0,0,100,100,0,0,1,0,0,8,72,72,430,1
 Style: CTA,{font},44,{ctat},{ctat},{pill},{pill},1,0,0,0,100,100,0,0,3,24,0,2,72,72,280,1
 Style: Deco,{font},10,{gold},{gold},&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1
-Style: Hook,{font},88,{white},{white},{hookbox},{hookbox},1,0,0,0,100,100,0,0,3,28,0,5,40,40,0,1
+Style: Hook,{font},108,{white},{white},&H64000000,&H64000000,1,0,0,0,100,100,0,0,1,0,4,5,30,30,0,1
 Style: End,{font},88,{white},{white},&H00000000,&H00000000,1,0,0,0,100,100,0,0,1,0,0,5,0,0,0,1
 
 [Events]
@@ -90,20 +103,60 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
     full = f"{ts(0)},{ts(duration)}"
     lines = [
-        f"Dialogue: 1,{full},Title,,0,0,0,,{wrap(title, 26)}",
+        f"Dialogue: 1,{full},Title,,0,0,0,,{wrap(title, 22)}",
         f"Dialogue: 1,{full},Deco,,0,0,0,,{{\\pos({W // 2 - 60},{top - 44})\\p1}}m 0 0 l 120 0 120 8 0 8{{\\p0}}",
         f"Dialogue: 1,{full},CTA,,0,0,0,,{wrap(CFG['call_to_action'], 32)}",
     ]
-    lines += hook_line(wrap(hook, 18), W // 2, top + bh // 2, "Hook")
+    lines += hook_line(wrap(hook, 16), W // 2, top + bh // 2, "Hook", W - 128, 108, ass_color(c["background"]), gold)
     lines += end_card_lines(W, H, duration, ass_color(c["background"]), white, gold, "End")
     path.write_text(head + "\n".join(lines) + "\n", encoding="utf-8-sig")
+
+
+def keep_ranges(start, end, cuts):
+    """Parts of [start, end] that stay after the weak bits (cuts, absolute seconds) are removed."""
+    out, t = [], start
+    for a, b in sorted(cuts or []):
+        if b <= start or a >= end:
+            continue
+        if a > t:
+            out.append((t, a))
+        t = max(t, b)
+    if end > t:
+        out.append((t, end))
+    return out
+
+
+def prepare(video: Path, start: float, end: float, cuts, tmp: Path):
+    """With cuts: join the good parts into one temporary file (tiny audio fades hide the joins).
+    Returns (file, start, end) to render from."""
+    parts = keep_ranges(start, end, cuts)
+    if len(parts) <= 1:
+        a, b = parts[0] if parts else (start, end)
+        return video, a, b
+    chains, labels = [], ""
+    for i, (a, b) in enumerate(parts):
+        a, b, d = a - start, b - start, b - a
+        f = min(0.04, d / 4)
+        chains.append(f"[0:v]trim={a:.2f}:{b:.2f},setpts=PTS-STARTPTS[v{i}];"
+                      f"[0:a]atrim={a:.2f}:{b:.2f},asetpts=PTS-STARTPTS,"
+                      f"afade=t=in:d={f:.3f},afade=t=out:st={d - f:.3f}:d={f:.3f}[a{i}]")
+        labels += f"[v{i}][a{i}]"
+    graph = ";".join(chains) + f";{labels}concat=n={len(parts)}:v=1:a=1[v][a]"
+    subprocess.run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+                    "-ss", f"{start:.2f}", "-to", f"{end:.2f}", "-i", str(video),
+                    "-filter_complex", graph, "-map", "[v]", "-map", "[a]",
+                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "16", "-c:a", "aac", "-b:a", "192k",
+                    str(tmp)], check=True)
+    return tmp, 0.0, sum(b - a for a, b in parts)
 
 
 def ff_path(p):
     return str(p).replace("\\", "/").replace(":", r"\:")
 
 
-def render_short(video: Path, start: float, end: float, title: str, out_file: Path, hook: str = ""):
+def render_short(video: Path, start: float, end: float, title: str, out_file: Path, hook: str = "", cuts=None):
+    joined = out_file.with_name(out_file.stem + "_joined.mp4")
+    video, start, end = prepare(video, start, end, cuts, joined)
     zoom = float(CFG.get("video_zoom", 1.0))
     bw, bh, top = layout()
     dur = end - start
@@ -129,6 +182,7 @@ def render_short(video: Path, start: float, end: float, title: str, out_file: Pa
            "-movflags", "+faststart", str(out_file)]
     subprocess.run(cmd, check=True)
     ass_file.unlink(missing_ok=True)
+    joined.unlink(missing_ok=True)
     return out_file
 
 
@@ -141,7 +195,7 @@ def write_ass_long(path: Path, title: str, duration: float, hook: str = ""):
     c = CFG["colors"]
     white, gold = ass_color(c["text"]), ass_color(c["accent"])
     deep, pill = ass_color(c["background"]), ass_color(c["cta_box"])
-    ctat, hookbox = ass_color(c.get("cta_text", "#143F24")), ass_color(c.get("hook_box", c["background"]), "30")
+    ctat, hookbox = ass_color(c.get("cta_text", "#143F24")), ass_color(c.get("hook_box", c["background"]), "18")
     head = f"""[Script Info]
 ScriptType: v4.00+
 PlayResX: {LW}
@@ -152,7 +206,7 @@ WrapStyle: 2
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: Lower,{font},60,{white},{white},{deep},{deep},1,0,0,0,100,100,0,0,3,26,0,1,80,80,90,1
 Style: CTA,{font},44,{ctat},{ctat},{pill},{pill},1,0,0,0,100,100,0,0,3,22,0,2,80,80,70,1
-Style: Hook,{font},88,{white},{white},{hookbox},{hookbox},1,0,0,0,100,100,0,0,3,30,0,5,80,80,0,1
+Style: Hook,{font},124,{white},{white},&H64000000,&H64000000,1,0,0,0,100,100,0,0,1,0,5,5,60,60,0,1
 Style: End,{font},90,{white},{white},&H00000000,&H00000000,1,0,0,0,100,100,0,0,1,0,0,5,0,0,0,1
 
 [Events]
@@ -166,12 +220,14 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         f"Dialogue: 1,{ts(t0)},{ts(t_end)},Lower,,0,0,0,,{{\\fad(400,400)}}{wrap(title, 48)}",
         f"Dialogue: 1,{ts(cta_start)},{ts(duration)},CTA,,0,0,0,,{{\\fad(400,0)}}{CFG['call_to_action']}",
     ]
-    lines += hook_line(wrap(hook, 30), LW // 2, LH // 2, "Hook")
+    lines += hook_line(wrap(hook, 24), LW // 2, LH // 2, "Hook", 1640, 124, deep, gold)
     lines += end_card_lines(LW, LH, duration, deep, white, gold, "End")
     path.write_text(head + "\n".join(lines) + "\n", encoding="utf-8-sig")
 
 
-def render_long(video: Path, start: float, end: float, title: str, out_file: Path, hook: str = ""):
+def render_long(video: Path, start: float, end: float, title: str, out_file: Path, hook: str = "", cuts=None):
+    joined = out_file.with_name(out_file.stem + "_joined.mp4")
+    video, start, end = prepare(video, start, end, cuts, joined)
     dur = end - start
     ass_file = out_file.with_suffix(".ass")
     write_ass_long(ass_file, title, dur, hook)
@@ -193,4 +249,5 @@ def render_long(video: Path, start: float, end: float, title: str, out_file: Pat
            "-movflags", "+faststart", str(out_file)]
     subprocess.run(cmd, check=True)
     ass_file.unlink(missing_ok=True)
+    joined.unlink(missing_ok=True)
     return out_file
