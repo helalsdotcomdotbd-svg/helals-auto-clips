@@ -39,10 +39,20 @@ class Drive:
         return self.svc.files().create(body=meta, fields="id").execute()["id"]
 
     def list(self, key, video_only=False):
-        q = f"'{self.ids[key]}' in parents and trashed = false"
-        if video_only:
-            q += " and mimeType contains 'video/'"
-        return self._q(q)
+        """Files in a folder. For videos, sub-folders are searched too (Zoom saves each
+        meeting in its own folder), oldest first."""
+        parents, out = [self.ids[key]], []
+        while parents:
+            pid = parents.pop()
+            q = f"'{pid}' in parents and trashed = false"
+            if not video_only:
+                return self._q(q)
+            for f in self._q(q):
+                if f["mimeType"] == FOLDER:
+                    parents.append(f["id"])
+                elif f["mimeType"].startswith("video/"):
+                    out.append(f)
+        return sorted(out, key=lambda f: f.get("createdTime", ""))
 
     def download(self, file_id, dest: Path):
         req = self.svc.files().get_media(fileId=file_id)
