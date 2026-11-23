@@ -141,6 +141,14 @@ def make_new(drive, state):
     if time.time() < state.get("gemini_wait_until", 0):
         log("Gemini free limit reached earlier; waiting before the next class.")
         return
+    done_names = {x.get("name") for x in state.get("sources", {}).values()} - set(CFG.get("reprocess", []))
+    for dup in [x for x in videos if x["name"] in done_names]:
+        # the same class was uploaded again: never make the same clips twice
+        drive.move(dup["id"], "drive_processed")
+        log(f"Already made clips from {dup['name']}; skipped the second copy")
+        videos.remove(dup)
+    if not videos:
+        return
     v = videos[0]
     log(f"Processing {v['name']} ({int(v.get('size', 0)) // (1024 * 1024)} MB)")
     src = drive.download(v["id"], WORK / ("source" + Path(v["name"]).suffix))
