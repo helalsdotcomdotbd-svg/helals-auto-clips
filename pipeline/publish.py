@@ -12,7 +12,8 @@ from common import CFG, google_creds
 FB_API = "https://graph.facebook.com/v21.0"
 
 
-LAST_YT = {"privacy": ""}
+LAST_YT = {"privacy": "", "thumb_error": ""}
+THUMB = {"path": None}  # thumbnail for the long video being published
 
 
 def youtube(video: Path, kind: str, title: str, description: str, tags):
@@ -30,7 +31,12 @@ def youtube(video: Path, kind: str, title: str, description: str, tags):
     while resp is None:
         _, resp = req.next_chunk()
     vid = resp["id"]
-    LAST_YT["privacy"] = ""
+    LAST_YT["privacy"] = LAST_YT["thumb_error"] = ""
+    if kind == "long" and THUMB.get("path"):
+        try:
+            yt.thumbnails().set(videoId=vid, media_body=MediaFileUpload(str(THUMB["path"]), mimetype="image/jpeg")).execute()
+        except Exception as e:  # e.g. the channel is not phone-verified yet
+            LAST_YT["thumb_error"] = str(e)[:300]
     try:  # unaudited Google projects get uploads locked to Private: find out, so the teacher can be told
         st = yt.videos().list(part="status", id=vid).execute()["items"][0]["status"]
         LAST_YT["privacy"] = st.get("privacyStatus", "")
@@ -88,11 +94,15 @@ def facebook(video: Path, kind: str, title: str, description: str, tags=None, pa
         r.raise_for_status()
         return f"https://facebook.com/reel/{video_id}"
     # long landscape video
-    with open(video, "rb") as f:
+    thumb = THUMB.get("path")
+    with open(video, "rb") as f, (open(thumb, "rb") if thumb else open(os.devnull, "rb")) as tf:
+        files = {"source": (video.name, f, "video/mp4")}
+        if thumb:
+            files["thumb"] = (Path(thumb).name, tf, "image/jpeg")
         r = requests.post(f"https://graph-video.facebook.com/v21.0/{page}/videos",
                           data={"title": title, "description": description, "access_token": token,
                                 **({"published": "false", "scheduled_publish_time": publish_at} if publish_at else {})},
-                          files={"source": (video.name, f, "video/mp4")}, timeout=3600)
+                          files=files, timeout=3600)
     r.raise_for_status()
     return f"https://facebook.com/{page}/videos/{r.json()['id']}"
 

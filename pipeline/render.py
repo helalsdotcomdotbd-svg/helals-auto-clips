@@ -251,3 +251,59 @@ def render_long(video: Path, start: float, end: float, title: str, out_file: Pat
     ass_file.unlink(missing_ok=True)
     joined.unlink(missing_ok=True)
     return out_file
+
+
+# ---------- thumbnail for long (landscape) videos ----------
+TW, TH = 1280, 720
+
+
+def make_thumbnail(clip: Path, text: str, out_jpg: Path, tag: str = "লাইভ ক্লাস"):
+    """1280x720 brand thumbnail: Deep Green panel with big Bangla text and logo on the left, the most
+    typical frame from the middle of the clip on the right, gold pill (accent only) at the bottom."""
+    import json as _json
+    c = CFG["colors"]
+    font = CFG["font_name"]
+    deep, white, gold = ass_color(c["background"]), ass_color(c["text"]), ass_color(c["accent"])
+    ctat = ass_color(c.get("cta_text", "#143F24"))
+    dur = float(_json.loads(subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "json", str(clip)],
+        capture_output=True, text=True, check=True).stdout)["format"]["duration"])
+    frame = out_jpg.with_name(out_jpg.stem + "_frame.png")
+    # middle of the clip (no title, hook or end card there); ffmpeg's thumbnail filter picks the most typical frame
+    subprocess.run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-ss", f"{dur * 0.3:.2f}",
+                    "-t", f"{max(dur * 0.4, 1):.2f}", "-i", str(clip),
+                    "-vf", "fps=2,thumbnail=40,crop=1140:1080:480:0,scale=760:720", "-frames:v", "1",
+                    str(frame)], check=True)
+    lines = wrap(text, 13)
+    n = lines.count(r"\N") + 1
+    size = 86 if n <= 2 else 74 if n == 3 else 62
+    ass = out_jpg.with_suffix(".ass")
+    ass.write_text(f"""[Script Info]
+ScriptType: v4.00+
+PlayResX: {TW}
+PlayResY: {TH}
+WrapStyle: 2
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Big,{font},{size},{white},{white},&H64000000,&H64000000,1,0,0,0,100,100,0,0,1,0,3,4,0,0,0,1
+Style: Pill,{font},38,{ctat},{ctat},&H00000000,&H00000000,1,0,0,0,100,100,0,0,1,0,0,5,0,0,0,1
+Style: Box,{font},10,{deep},{deep},&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:00.00,0:00:01.00,Box,,0,0,0,,{{\\pos(508,0)\\1c{gold}\\p1}}m 0 0 l 12 0 12 {TH} 0 {TH}{{\\p0}}
+Dialogue: 1,0:00:00.00,0:00:01.00,Big,,0,0,0,,{{\\pos(44,{TH // 2 + 10})}}{lines}
+Dialogue: 1,0:00:00.00,0:00:01.00,Box,,0,0,0,,{{\\pos(44,{TH - 104})\\1c{gold}\\p1}}m 12 0 l 228 0 b 235 0 240 5 240 12 l 240 56 b 240 63 235 68 228 68 l 12 68 b 5 68 0 63 0 56 l 0 12 b 0 5 5 0 12 0{{\\p0}}
+Dialogue: 2,0:00:00.00,0:00:01.00,Pill,,0,0,0,,{{\\pos(164,{TH - 72})}}{tag}
+""", encoding="utf-8-sig")
+    bg = c["background"].lstrip("#")
+    graph = (f"color=c=0x{bg}:s={TW}x{TH}:d=1[bg];[bg][0:v]overlay=520:0[b1];"
+             f"[b1]ass='{ff_path(ass)}':fontsdir='{ff_path(FONTS)}'[b2];"
+             f"[1:v]scale=300:-1[lg];[b2][lg]overlay=44:40[v]")
+    subprocess.run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", str(frame), "-i", str(LOGO),
+                    "-filter_complex", graph, "-map", "[v]", "-frames:v", "1", "-q:v", "3", str(out_jpg)],
+                   check=True)
+    frame.unlink(missing_ok=True)
+    ass.unlink(missing_ok=True)
+    return out_jpg

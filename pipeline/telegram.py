@@ -94,6 +94,13 @@ def send_video(path: Path, caption: str, markup=None, width=None, height=None, d
                      width=width, height=height, duration=duration)["message_id"]
 
 
+def send_photo(path: Path, caption: str = "", reply_to=None):
+    with open(path, "rb") as f:
+        return _call("sendPhoto", files={"photo": (path.name, f, "image/jpeg")}, http_timeout=120,
+                     chat_id=chat_id(), caption=caption[:1024], parse_mode="HTML",
+                     reply_to_message_id=reply_to)["message_id"]
+
+
 def send_message(text, markup=None, reply_to=None):
     return _call("sendMessage", chat_id=chat_id(), text=text[:4000], parse_mode="HTML",
                  reply_markup=markup, reply_to_message_id=reply_to,

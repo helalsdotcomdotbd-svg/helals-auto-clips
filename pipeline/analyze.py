@@ -57,6 +57,8 @@ For EACH part return:
 - hook_bn: max 28 characters, a short punchy Bangla line shown big in the first 3 seconds to make people stop
   scrolling. It must be STRICTLY based on what is actually said or happens in this part (e.g. the student's
   own words, what the teacher corrects, "লাইভ ক্লাসে ইংরেজিতে কথা বলছে" only if that is true). No invention.
+- thumb_text_bn: for "long" parts, 2-5 Bangla words (max 24 characters) for the YouTube thumbnail: big, curiosity-
+  making, but STRICTLY true to this part (e.g. "ছাত্রের মুখে সারাদিনের রুটিন"). For shorts repeat hook_bn.
 - student_name: the student's first name ONLY if it is clearly said in this part, else "".
 - seo_title: YouTube/Facebook title. Long: max 90 characters; short: max 70 characters. Put the main search
   phrase first. Use phrases people search for, where true: স্পোকেন ইংলিশ ক্লাস, লাইভ ক্লাস, ছাত্রের ইংরেজি
@@ -88,6 +90,7 @@ class Segment(BaseModel):
     overlay_title_bn: str
     hook_bn: str
     student_name: str
+    thumb_text_bn: str
     is_testimonial: bool
     seo_title: str
     description_bn: str
@@ -153,7 +156,7 @@ If nothing matches, return an empty list.
 
 For each part return the same fields as always:
 kind, is_testimonial, start, end ("MM:SS" or "H:MM:SS"), language_spoken, speaker, what_is_said_bn, quality_score,
-overlay_title_bn (max 40 chars), hook_bn (max 28 chars, strictly from what is said), student_name (only if clearly
+overlay_title_bn (max 40 chars), hook_bn (max 28 chars, strictly from what is said), thumb_text_bn (max 24 chars), student_name (only if clearly
 said), seo_title (search phrases like স্পোকেন ইংলিশ ক্লাস, লাইভ ক্লাস, ছাত্রের ইংরেজি প্র্যাকটিস where true),
 description_bn (2-4 lines, no phone numbers or links), tags (8-15), hashtags (3-5).
 STRICT HONESTY: everything 100% true to what is said in that part. Respectful আপনি. Never use the word "ভাই".
@@ -317,7 +320,7 @@ Return:
 - keep: false if the clip is not worth posting or makes no sense alone
 - quality_score: 1-10 after listening
 - what_is_said_bn: accurate 1-3 Bangla sentences
-- overlay_title_bn, hook_bn, seo_title, description_bn: the corrected text (repeat the same text if it is already
+- overlay_title_bn, hook_bn, thumb_text_bn, seo_title, description_bn: the corrected text (repeat the same text if it is already
   correct; keep the same length limits, SEO style and honesty rules)
 - problem_bn: one short Bangla sentence about what you corrected, or "" if nothing
 - is_testimonial: true only if a student really praises, thanks or recommends the centre/teacher/class here.
@@ -344,6 +347,7 @@ class Verify(BaseModel):
     what_is_said_bn: str
     overlay_title_bn: str
     hook_bn: str
+    thumb_text_bn: str
     seo_title: str
     description_bn: str
     problem_bn: str
@@ -379,7 +383,7 @@ def verify_segments(client, model, audio: Path, segs, requested=False):
             subprocess.run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-ss", str(s["start_s"]),
                             "-to", str(s["end_s"]), "-i", str(audio), "-c", "copy", str(part)], check=True)
             texts = {k: s.get(k) for k in ("kind", "language_spoken", "speaker", "what_is_said_bn",
-                                           "overlay_title_bn", "hook_bn", "seo_title", "description_bn")}
+                                           "overlay_title_bn", "hook_bn", "thumb_text_bn", "seo_title", "description_bn")}
             resp = client.models.generate_content(
                 model=model,
                 contents=[types.Part.from_bytes(data=part.read_bytes(), mime_type="audio/mp3"),
@@ -398,7 +402,7 @@ def verify_segments(client, model, audio: Path, segs, requested=False):
         if not requested and (not v["keep"] or v["quality_score"] < min_q):
             log(f"  dropped after re-listening: {s['start']}-{s['end']} ({v['quality_score']}/10)")
             continue
-        for k in ("what_is_said_bn", "overlay_title_bn", "hook_bn", "seo_title", "description_bn"):
+        for k in ("what_is_said_bn", "overlay_title_bn", "hook_bn", "thumb_text_bn", "seo_title", "description_bn"):
             if v.get(k):
                 s[k] = v[k]
         s["quality_score"] = v["quality_score"]
@@ -424,7 +428,7 @@ Return JSON with ONLY what must change:
 - start_shift_s: seconds to move the START (negative = start earlier, positive = later). 0 if unchanged.
 - end_shift_s: seconds to move the END (positive = end later). 0 if unchanged.
 - kind: "short" or "long" if the teacher wants the type changed, else "".
-- overlay_title_bn, hook_bn, seo_title, description_bn: new text if the teacher asked to change it (use the teacher's
+- overlay_title_bn, hook_bn, thumb_text_bn (thumbnail words), seo_title, description_bn: new text if the teacher asked to change it (use the teacher's
   wording when given; keep the same honesty and SEO rules: true to the content, never the word "ভাই"), else "".
 - tags: new full tag list if asked, else [].
 - reply_bn: one short Bangla sentence telling the teacher what you changed.
@@ -438,6 +442,7 @@ class Edit(BaseModel):
     kind: str
     overlay_title_bn: str
     hook_bn: str
+    thumb_text_bn: str
     seo_title: str
     description_bn: str
     tags: List[str]
@@ -449,7 +454,7 @@ def parse_edit(seg: dict, instruction: str) -> dict:
     from google.genai import types
     client = genai.Client(api_key=os.environ["GEMINI_API_KEY"], http_options=types.HttpOptions(api_version="v1beta"))
     keep = {k: seg.get(k) for k in ("kind", "start", "end", "language_spoken", "what_is_said_bn",
-                                    "overlay_title_bn", "hook_bn", "seo_title", "description_bn", "tags")}
+                                    "overlay_title_bn", "hook_bn", "thumb_text_bn", "seo_title", "description_bn", "tags")}
     prompt = EDIT_PROMPT.format(seg=json.dumps(keep, ensure_ascii=False, indent=1), instruction=instruction)
     model = os.environ.get("GEMINI_MODEL") or CFG["gemini_model"]
     resp = client.models.generate_content(
@@ -478,6 +483,7 @@ Return the corrected fields, plus changes_bn: a very short Bangla list of what y
 
 
 class Proof(BaseModel):
+    thumb_text_bn: str
     overlay_title_bn: str
     hook_bn: str
     seo_title: str
@@ -495,7 +501,7 @@ def proofread(seg: dict) -> str:
     from google import genai
     from google.genai import types
     client = genai.Client(api_key=os.environ["GEMINI_API_KEY"], http_options=types.HttpOptions(api_version="v1beta"))
-    fields = ("overlay_title_bn", "hook_bn", "seo_title", "description_bn", "tags", "hashtags")
+    fields = ("overlay_title_bn", "hook_bn", "thumb_text_bn", "seo_title", "description_bn", "tags", "hashtags")
     texts = {k: seg.get(k) for k in fields}
     prompt = PROOF_PROMPT.format(seg=json.dumps(texts, ensure_ascii=False, indent=1), brand="HELAL'S English Centre")
     models = CFG.get("proofread_models") or [CFG["gemini_model"]]

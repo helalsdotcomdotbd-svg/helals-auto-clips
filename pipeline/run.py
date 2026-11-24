@@ -100,6 +100,13 @@ def render_clip(src: Path, seg: dict, out: Path):
               seg.get("cuts"))
 
 
+def make_thumb(clip: Path, seg: dict) -> Path:
+    from render import make_thumbnail
+    text = seg.get("thumb_text_bn") or seg.get("hook_bn") or seg["overlay_title_bn"]
+    tag = "ছাত্রের প্রশংসা" if seg.get("is_testimonial") else "লাইভ ক্লাস"
+    return make_thumbnail(clip, text, clip.with_name(clip.stem + "_thumb.jpg"), tag)
+
+
 def clip_len(seg):
     from render import keep_ranges
     return sum(b - a for a, b in keep_ranges(seg["start_s"], seg["end_s"], seg.get("cuts")))
@@ -122,6 +129,14 @@ def send_for_approval(cid, c, src_local: Path, drive, note=""):
     dur, w, h = probe(prev)
     c["msg_id"] = tg.send_video(prev, caption(c, note), tg.buttons(cid), width=w, height=h, duration=int(dur))
     c["status"] = PENDING
+    if c["seg"]["kind"] == "long":
+        try:
+            th = make_thumb(out, c["seg"])
+            tg.send_photo(th, "🖼 এই ভিডিওর থাম্বনেইল (YouTube ও Facebook-এ এটাই যাবে)। বদলাতে চাইলে Re-edit চেপে "
+                              "লিখুন, যেমন: \"থাম্বনেইলে লিখো ...\"", reply_to=c["msg_id"])
+            th.unlink(missing_ok=True)
+        except Exception as e:
+            log(f"thumbnail failed: {e}")
     for p in {out, prev}:
         p.unlink(missing_ok=True)
 
@@ -299,7 +314,7 @@ def redo_edits(drive, state):
             e = parse_edit(seg, c.get("edit_text", ""))
             if e.get("kind") in ("short", "long"):
                 seg["kind"] = e["kind"]
-            for k in ("overlay_title_bn", "hook_bn", "seo_title", "description_bn"):
+            for k in ("overlay_title_bn", "hook_bn", "thumb_text_bn", "seo_title", "description_bn"):
                 if e.get(k):
                     seg[k] = e[k]
             if e.get("tags"):
@@ -421,6 +436,13 @@ def publish_approved(drive, state):
                                           + CFG["base_hashtags"]))
         desc = f"{s['description_bn']}\n\n{CFG['description_footer']}\n\n{hashtags}"
         local = drive.download(c["file_id"], WORK / f"pub_{cid}.mp4")
+        thumb = None
+        if s["kind"] == "long":
+            try:
+                thumb = make_thumb(local, s)
+            except Exception as e:
+                log(f"thumbnail failed: {e}")
+        pub.THUMB["path"] = thumb
         links = c.setdefault("links", {})
         errors = []
         tags_rev = list(reversed(hashtags.split()))
@@ -440,6 +462,10 @@ def publish_approved(drive, state):
             try:
                 links[name] = fn(local, s["kind"], title, text, tags)
                 log(f"{cid} {name} OK {links[name]}")
+                if name == "YouTube" and pub.LAST_YT.get("thumb_error"):
+                    alert("yt_thumb", "YouTube-এ ভিডিও উঠেছে, কিন্তু থাম্বনেইল বসানো যায়নি। সাধারণত YouTube চ্যানেল "
+                                      "ফোন নম্বর দিয়ে যাচাই করা না থাকলে এমন হয়। youtube.com/verify খুলে একবার ফোন নম্বর দিয়ে "
+                                      "যাচাই করে নিন, তারপর থেকে নিজে নিজে বসবে।", 72)
                 if name == "YouTube" and pub.LAST_YT.get("privacy") not in ("", CFG.get("youtube_privacy", "public")):
                     alert("yt_private", "YouTube ভিডিওটা আপলোড হয়েছে, কিন্তু Google এটাকে <b>Private</b> করে রেখেছে। "
                                         "নতুন Google অ্যাপের ভিডিও Google যাচাই না করা পর্যন্ত Private থাকে। "
@@ -451,6 +477,8 @@ def publish_approved(drive, state):
                 if why:
                     alert(f"pub_{name}", why, 12)
         local.unlink(missing_ok=True)
+        if thumb:
+            thumb.unlink(missing_ok=True)
         later_note = f" (⏰ {delay // 60} মিনিট পরে নিজে প্রকাশ হবে)".translate(BN_DIGITS)
         done = "\n".join(f"{k}: {v}{later_note if k.startswith('Facebook ') else ''}" for k, v in links.items())
         if errors:
