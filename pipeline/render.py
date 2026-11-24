@@ -274,9 +274,12 @@ def make_thumbnail(clip: Path, text: str, out_jpg: Path, tag: str = "লাই�
                     "-t", f"{max(dur * 0.4, 1):.2f}", "-i", str(clip),
                     "-vf", "fps=2,thumbnail=40,crop=1140:1080:480:0,scale=760:720", "-frames:v", "1",
                     str(frame)], check=True)
-    lines = wrap(text, 13)
+    quote = text.strip().strip('"“”\'')
+    lines = wrap(quote, 12)
     n = lines.count(r"\N") + 1
-    size = 86 if n <= 2 else 74 if n == 3 else 62
+    size = 100 if n <= 2 else 84 if n == 3 else 68
+    q = "{\\1c" + gold + "}“{\\1c" + white + "}"
+    lines = q + lines + "{\\1c" + gold + "}”"
     ass = out_jpg.with_suffix(".ass")
     ass.write_text(f"""[Script Info]
 ScriptType: v4.00+

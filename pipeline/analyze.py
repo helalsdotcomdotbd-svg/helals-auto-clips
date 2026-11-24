@@ -54,11 +54,15 @@ For EACH part return:
 - what_is_said_bn: 1-3 Bangla sentences describing accurately what happens
 - quality_score: 1-10 (how engaging and useful for the audience)
 - overlay_title_bn: max 40 characters, Bangla title text shown ON the video
-- hook_bn: max 28 characters, a short punchy Bangla line shown big in the first 3 seconds to make people stop
-  scrolling. It must be STRICTLY based on what is actually said or happens in this part (e.g. the student's
+- hook_bn: max 28 characters, a short punchy line shown big in the first 3 seconds to make people stop
+  scrolling. Prefer the student's own real words from this part (an exact short quote). It must be STRICTLY
+  based on what is actually said or happens in this part (e.g. the student's
   own words, what the teacher corrects, "লাইভ ক্লাসে ইংরেজিতে কথা বলছে" only if that is true). No invention.
-- thumb_text_bn: for "long" parts, 2-5 Bangla words (max 24 characters) for the YouTube thumbnail: big, curiosity-
-  making, but STRICTLY true to this part (e.g. "ছাত্রের মুখে সারাদিনের রুটিন"). For shorts repeat hook_bn.
+- thumb_text_bn: max 24 characters, shown very big on the thumbnail. Take it from the student's OWN REAL WORDS in
+  this part: a short exact quote of the strongest thing the student says (keep English words in English if they
+  were said in English, e.g. "I can speak now!"; Bangla words in Bangla, e.g. "এই ক্লাসে আত্মবিশ্বাস পেয়েছি").
+  Never invent or change the meaning of the quote. Only if the student says nothing quotable, use a short true
+  description. For testimonials the quote is ALWAYS the student's own praise.
 - student_name: the student's first name ONLY if it is clearly said in this part, else "".
 - seo_title: YouTube/Facebook title. Long: max 90 characters; short: max 70 characters. Put the main search
   phrase first. Use phrases people search for, where true: স্পোকেন ইংলিশ ক্লাস, লাইভ ক্লাস, ছাত্রের ইংরেজি
@@ -323,6 +327,8 @@ Return:
 - overlay_title_bn, hook_bn, thumb_text_bn, seo_title, description_bn: the corrected text (repeat the same text if it is already
   correct; keep the same length limits, SEO style and honesty rules)
 - problem_bn: one short Bangla sentence about what you corrected, or "" if nothing
+- thumb_text_bn and hook_bn must be the student's real words (exact short quote) when the student says something
+  quotable; fix them if they are not what was really said.
 - is_testimonial: true only if a student really praises, thanks or recommends the centre/teacher/class here.
   Such a clip is very valuable: keep it (keep=true) unless the praise is not real or cannot be heard.
 - cut_out: the weak bits INSIDE this clip that should be cut away so only the best remains (jump cuts):
