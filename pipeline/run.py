@@ -52,7 +52,8 @@ def caption(c, note=""):
     s = c["seg"]
     kind = "📱 Short (খাড়া)" if s["kind"] == "short" else "🖥 Long (বড়, আড়াআড়ি)"
     link = f'https://drive.google.com/file/d/{c["file_id"]}/view'
-    text = (f"<b>{html.escape(s['seo_title'])}</b>\n"
+    text = (("⭐ <b>ছাত্রের প্রশংসা</b>\n" if s.get("is_testimonial") else "") +
+            f"<b>{html.escape(s['seo_title'])}</b>\n"
             f"{kind} · {fmt_len(clip_len(s))}{' · ✂️ ' + str(len(s['cuts'])) + 'টি দুর্বল অংশ কাটা' if s.get('cuts') else ''} · {html.escape(s['language_spoken'])}\n\n"
             f"🎬 {html.escape(s['what_is_said_bn'])}\n\n"
             f"📝 {html.escape(s['description_bn'][:300])}\n"
@@ -175,7 +176,7 @@ def make_new(drive, state):
         tg.send_message(f"🎓 <b>{html.escape(v['name'])}</b> থেকে {len(segments)}টি ভিডিও বানানো হয়েছে। "
                         f"প্রতিটা দেখে বাটন চাপুন।\n\nনিজের পছন্দের কোনো অংশ চাইলে নিচের বাটন চাপুন।",
                         markup=tg.more_button(v["id"]))
-    state.setdefault("sources", {})[v["id"]] = {"name": v["name"], "more_sent": True}
+    state.setdefault("sources", {})[v["id"]] = {"name": v["name"], "more_sent": True, "testi_checked": True}
     stamp = time.strftime("%y%m%d%H%M")
     for i, seg in enumerate(segments, 1):
         cid = f"{stamp}{i:02d}"
@@ -212,6 +213,8 @@ def do_requests(drive, state):
     for rid, r in list(reqs.items()):
         if r["status"] != "ready":
             continue
+        if r.get("auto") and time.time() < state.get("gemini_wait_until", 0):
+            continue  # automatic scans wait for the Gemini limit; the teacher's own requests always try
         r["status"] = "working"
         save(drive, state)
         src = None
@@ -219,7 +222,9 @@ def do_requests(drive, state):
             src = drive.download(r["source_id"], WORK / "request_source.mp4")
             dur, _, _ = probe(src)
             segments = find_segments(src, dur, request=r["text"])
-            if not segments:
+            if not segments and r.get("auto"):
+                log(f"no praise moments in {r['source_name']}")
+            elif not segments:
                 tg.send_message("🔍 আপনার বলা অংশটা এই ক্লাসে খুঁজে পাইনি। একটু অন্যভাবে লিখে আবার "
                                 "➕ বাটন চাপুন।", reply_to=r.get("prompt_id"))
             stamp = time.strftime("%y%m%d%H%M")
@@ -228,12 +233,22 @@ def do_requests(drive, state):
                 c = {"seg": seg, "source_id": r["source_id"], "source_name": r["source_name"],
                      "created": time.strftime("%Y-%m-%d"), "requested": r["text"]}
                 try:
-                    send_for_approval(cid, c, src, drive, note="🎯 আপনার চাওয়া অংশ")
+                    send_for_approval(cid, c, src, drive, note="⭐ পুরনো ক্লাস থেকে ছাত্রের প্রশংসা" if r.get("auto")
+                                      else "🎯 আপনার চাওয়া অংশ")
                 except Exception as e:
                     log(f"requested clip {cid} failed: {e}")
                     c["status"] = ERROR
                 state["clips"][cid] = c
             r["status"] = "done"
+        except RuntimeError as e:
+            if r.get("auto"):
+                log(f"auto scan {rid} paused: {e}")
+                r["status"] = "ready"
+                state["gemini_wait_until"] = time.time() + 3 * 3600
+                continue
+            log(f"request {rid} failed: {e}")
+            r["status"] = "ready" if r.get("tries", 0) < 2 else "failed"
+            r["tries"] = r.get("tries", 0) + 1
         except Exception as e:
             log(f"request {rid} failed: {e}")
             r["status"] = "ready" if r.get("tries", 0) < 2 else "failed"
@@ -244,6 +259,32 @@ def do_requests(drive, state):
             if src:
                 src.unlink(missing_ok=True)
         save(drive, state)
+
+
+TESTI_TEXT = ("ছাত্র যেখানে হাসিমুখে প্রতিষ্ঠান (HELAL'S English Centre), শিক্ষক বা ক্লাসের প্রশংসা করেছে, "
+              "ধন্যবাদ দিয়েছে বা ভালো রিভিউ দিয়েছে, সব অংশ")
+
+
+def testimonial_backfill(drive, state):
+    """Classes made before praise moments were looked for: scan each once for testimonials,
+    one class at a time and only when no new class is waiting (new classes come first)."""
+    if not CFG.get("testimonial_backfill", True) or time.time() < state.get("gemini_wait_until", 0):
+        return
+    reqs = state.setdefault("requests", {})
+    if any(r.get("auto") and r["status"] in ("ready", "working") for r in reqs.values()):
+        return
+    if drive.list("drive_inbox", video_only=True):
+        return
+    done = state.setdefault("testi_scanned", [])
+    for sid, src in state.get("sources", {}).items():
+        if sid in done or src.get("deleted") or src.get("testi_checked"):
+            continue
+        done.append(sid)
+        reqs[f"auto_{sid}"] = {"source_id": sid, "source_name": src.get("name", ""), "status": "ready",
+                               "text": TESTI_TEXT, "auto": True}
+        log(f"Testimonial scan queued for {src.get('name')}")
+        save(drive, state)
+        return
 
 
 def redo_edits(drive, state):
@@ -697,7 +738,12 @@ def main():
                     or (tg.CHAT_ID and time.time() >= state.get("gemini_wait_until", 0)
                         and drive.list("drive_inbox", video_only=True))
                     or any(c["status"] == EDIT_REQ for c in state["clips"].values())
-                    or any(r["status"] == "ready" for r in state.get("requests", {}).values())
+                    or any(r["status"] == "ready" and not (r.get("auto") and time.time() < state.get("gemini_wait_until", 0))
+                           for r in state.get("requests", {}).values())
+                    or (CFG.get("testimonial_backfill", True) and time.time() >= state.get("gemini_wait_until", 0)
+                        and any(k not in state.get("testi_scanned", []) and not v.get("deleted") and not v.get("testi_checked")
+                                for k, v in state.get("sources", {}).items())
+                        and not drive.list("drive_inbox", video_only=True))
                     or any(c.get("source_id") not in state.get("sources", {}) for c in state["clips"].values())
                     or any(n not in state.get("reprocessed", []) for n in CFG.get("reprocess", []))
                     or (due_slot(state) and queue(state)))
@@ -728,6 +774,8 @@ def main():
     redo_edits(drive, state)
     do_requests(drive, state)
     make_new(drive, state)
+    testimonial_backfill(drive, state)
+    do_requests(drive, state)
     # anything pressed during the long work above
     read_telegram(drive, state)
     publish_approved(drive, state)

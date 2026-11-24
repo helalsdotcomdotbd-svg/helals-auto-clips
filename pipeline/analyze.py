@@ -28,7 +28,14 @@ B) "short" = one strong highlight of {short_min}-{short_max} seconds for vertica
 
 These videos are REAL class recordings used as social proof (people should see real students really
 speaking in a live class), not tutorials. All students have agreed to be shown.
-Prefer these moments, best first:
+MOST IMPORTANT, NEVER MISS: TESTIMONIALS. Any moment where a student praises the centre (HELAL'S English Centre),
+the teacher, the class or the method, says they improved / gained confidence thanks to the class, thanks the
+teacher, recommends the class to others, or gives a good review, especially happily or with a smile. These are
+the most valuable clips. Return EVERY such moment, even short ones (10-60 s, usually "short"), in addition to
+the {max_n} other parts. Set is_testimonial true for them. Start where the student begins the praise and include
+the whole praise. The title must say honestly what the student said (e.g. "ছাত্রের মুখে ক্লাসের অভিজ্ঞতা").
+
+Then prefer these moments, best first:
   1. a student speaking English confidently or fluently (or clearly better than at the start),
   2. the teacher correcting a student in a friendly or funny way and the student getting it right,
   3. lively moments: laughter, applause, the class reacting, a student's happy reaction,
@@ -40,6 +47,7 @@ chit-chat without context. Every part must start at the beginning of a sentence 
 
 For EACH part return:
 - kind: "short" or "long"
+- is_testimonial: true ONLY if a student really praises/thanks/recommends the centre, teacher or class here
 - start, end: exact timestamps in the recording, "MM:SS" or "H:MM:SS"
 - language_spoken: "English", "Bangla" or "Mixed" (what is ACTUALLY spoken in this part)
 - speaker: "student", "teacher" or "both"
@@ -80,6 +88,7 @@ class Segment(BaseModel):
     overlay_title_bn: str
     hook_bn: str
     student_name: str
+    is_testimonial: bool
     seo_title: str
     description_bn: str
     tags: List[str]
@@ -131,8 +140,10 @@ def snap(st, en, pauses):
 REQUEST_PROMPT = """You are the video editor for HELAL'S English Centre (Bangladeshi spoken-English school for expatriates).
 The attached audio is a recorded online class (Bangla, English or mixed). Listen to the WHOLE recording.
 
-The teacher asked for a specific part, in his own words (Bangla, maybe voice-typed):
+The teacher asked for a specific part, in their own words (Bangla, maybe voice-typed):
 "{request}"
+If the request is about praise / reviews / testimonials, return EVERY moment where a student praises, thanks or
+recommends the centre, teacher or class (up to 6), each as its own part, with is_testimonial true.
 
 Find the part(s) that match this request best (usually 1, at most 2) and choose the most beautiful, engaging
 stretch of it. Decide "short" (vertical, {short_min}-{short_max} s, one strong highlight) or "long"
@@ -141,7 +152,7 @@ Start at the beginning of a sentence and end after a complete thought.
 If nothing matches, return an empty list.
 
 For each part return the same fields as always:
-kind, start, end ("MM:SS" or "H:MM:SS"), language_spoken, speaker, what_is_said_bn, quality_score,
+kind, is_testimonial, start, end ("MM:SS" or "H:MM:SS"), language_spoken, speaker, what_is_said_bn, quality_score,
 overlay_title_bn (max 40 chars), hook_bn (max 28 chars, strictly from what is said), student_name (only if clearly
 said), seo_title (search phrases like স্পোকেন ইংলিশ ক্লাস, লাইভ ক্লাস, ছাত্রের ইংরেজি প্র্যাকটিস where true),
 description_bn (2-4 lines, no phone numbers or links), tags (8-15), hashtags (3-5).
@@ -259,7 +270,10 @@ def find_segments(video: Path, duration: float, request: str = ""):
         st, en = snap(s.pop("_st"), min(s.pop("_en"), duration), pauses)
         lo, hi = CFG[f"{kind}_min_seconds"], CFG[f"{kind}_max_seconds"]
         length = en - st
-        if (not request and s["quality_score"] < CFG["min_quality_score"]) or length < lo * 0.75 or st < 0:
+        testi = bool(s.get("is_testimonial"))
+        min_len = 8 if testi else lo * 0.75
+        min_q = 4 if testi else CFG["min_quality_score"]
+        if (not request and s["quality_score"] < min_q) or length < min_len or st < 0:
             log(f"  skipped: {kind} {fmt(st)}-{fmt(en)} score {s['quality_score']}")
             continue
         if length > hi:
@@ -273,7 +287,14 @@ def find_segments(video: Path, duration: float, request: str = ""):
         if all(min(s["end_s"], b["end_s"]) - max(s["start_s"], b["start_s"]) < 0.5 * (s["end_s"] - s["start_s"])
                or s["kind"] != b["kind"] for b in best):
             best.append(s)
-    out = sorted(best[:2 if request else CFG["max_segments_per_video"]], key=lambda x: x["start_s"])
+    testis = [x for x in best if x.get("is_testimonial")]
+    others = [x for x in best if not x.get("is_testimonial")]
+    limit = (6 if testis else 2) if request else CFG["max_segments_per_video"]
+    if request:
+        keep = (testis + others)[:limit]
+    else:  # every testimonial is kept, on top of the best other parts
+        keep = testis[:8] + others[:limit]
+    out = sorted(keep, key=lambda x: x["start_s"])
     out = verify_segments(client, model, audio, out, requested=bool(request))
     log(f"Gemini found {len(out)} good parts")
     for s in out:
@@ -299,6 +320,8 @@ Return:
 - overlay_title_bn, hook_bn, seo_title, description_bn: the corrected text (repeat the same text if it is already
   correct; keep the same length limits, SEO style and honesty rules)
 - problem_bn: one short Bangla sentence about what you corrected, or "" if nothing
+- is_testimonial: true only if a student really praises, thanks or recommends the centre/teacher/class here.
+  Such a clip is very valuable: keep it (keep=true) unless the praise is not real or cannot be heard.
 - cut_out: the weak bits INSIDE this clip that should be cut away so only the best remains (jump cuts):
   long silences or pauses (over ~1.5 s), "hello, can you hear me", connection problems, off-topic or admin
   talk, coughing, someone not answering, repeated false starts, boring waiting. Give seconds from the START
@@ -315,6 +338,7 @@ class Cut(BaseModel):
 
 class Verify(BaseModel):
     cut_out: List[Cut]
+    is_testimonial: bool
     keep: bool
     quality_score: int
     what_is_said_bn: str
@@ -369,13 +393,16 @@ def verify_segments(client, model, audio: Path, segs, requested=False):
             continue
         finally:
             part.unlink(missing_ok=True)
-        if not requested and (not v["keep"] or v["quality_score"] < CFG["min_quality_score"]):
+        testi = s.get("is_testimonial") and v.get("is_testimonial", True)
+        min_q = 4 if testi else CFG["min_quality_score"]
+        if not requested and (not v["keep"] or v["quality_score"] < min_q):
             log(f"  dropped after re-listening: {s['start']}-{s['end']} ({v['quality_score']}/10)")
             continue
         for k in ("what_is_said_bn", "overlay_title_bn", "hook_bn", "seo_title", "description_bn"):
             if v.get(k):
                 s[k] = v[k]
         s["quality_score"] = v["quality_score"]
+        s["is_testimonial"] = bool(testi)
         s["cuts"] = clean_cuts(s, v.get("cut_out") or [])
         if s["cuts"]:
             log(f"  {len(s['cuts'])} weak bits cut out ({sum(b - a for a, b in s['cuts']):.0f} s)")
