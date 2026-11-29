@@ -21,6 +21,7 @@ BN_DIGITS = str.maketrans("0123456789", "০১২৩৪৫৬৭৮৯")
 BN_MONTHS = ["জানুয়ারি", "ফেব্রুয়ারি", "মার্চ", "এপ্রিল", "মে", "জুন", "জুলাই", "আগস্ট", "সেপ্টেম্বর",
              "অক্টোবর", "নভেম্বর", "ডিসেম্বর"]
 PART_MAX = 27  # seconds of each side, so the whole Short stays under a minute
+MOMENT_MAX = 60
 
 
 def norm_name(name):
@@ -57,10 +58,11 @@ def save_moments(drive, state, src: Path, source_id, source_name, segs, cids):
         tmp = WORK / f"moment_{cid}_j.mp4"
         try:
             v, a, b = prepare(src, seg["start_s"], seg["end_s"], seg.get("cuts"), tmp)
+            b = min(b, a + MOMENT_MAX)  # small files: 720p, at most one minute (about 3-6 MB)
             subprocess.run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-ss", f"{a:.2f}", "-to", f"{b:.2f}",
-                            "-i", str(v), "-vf", "scale=1920:1080:force_original_aspect_ratio=decrease,"
-                            "pad=1920:1080:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30", "-c:v", "libx264", "-preset",
-                            "veryfast", "-crf", "22", "-c:a", "aac", "-b:a", "128k", str(out)], check=True)
+                            "-i", str(v), "-vf", "scale=1280:720:force_original_aspect_ratio=decrease,"
+                            "pad=1280:720:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30", "-c:v", "libx264", "-preset",
+                            "veryfast", "-crf", "26", "-c:a", "aac", "-b:a", "96k", str(out)], check=True)
             fid = drive.upload(out, "drive_moments", "video/mp4")
         except Exception as e:
             log(f"  could not keep the moment of {seg.get('student_name')}: {e}")
@@ -236,3 +238,47 @@ def render_from_moments(drive, seg, out: Path):
     finally:
         f1.unlink(missing_ok=True)
         f2.unlink(missing_ok=True)
+
+
+def cleanup_moments(drive, state, used=0, limit=0):
+    """Saved moments never grow without end: per student only the FIRST moment (the "before") and the
+    LATEST one are kept; a student not seen for a year is forgotten; if Drive is over 80% full, older
+    moments go first (each student's latest stays). Moments used by a clip still waiting are kept."""
+    POSTED, CANCELLED = "posted", "cancelled"  # same as run.py
+    moments = state.get("moments", [])
+    if not moments:
+        return 0
+    busy = set()
+    for c in state.get("clips", {}).values():
+        p = c.get("seg", {}).get("progress")
+        if p and c.get("status") not in (POSTED, CANCELLED):
+            busy |= {p["before"]["file_id"], p["after"]["file_id"]}
+    today = dt.date.today()
+    by = {}
+    for m in moments:
+        by.setdefault(m["key"], []).append(m)
+    drop = []
+    for key, ms in by.items():
+        ms.sort(key=lambda m: m["date"])
+        latest = ms[-1]
+        if (today - dt.date.fromisoformat(latest["date"])).days > 365:
+            drop += ms
+            continue
+        drop += ms[1:-1]  # keep first + latest
+        if limit and used > 0.8 * limit and len(ms) > 1 and (today - dt.date.fromisoformat(ms[0]["date"])).days > 120:
+            drop.append(ms[0])
+    gone = 0
+    for m in drop:
+        if m["file_id"] in busy:
+            continue
+        try:
+            drive.delete(m["file_id"])
+        except Exception as e:
+            if "404" not in str(e) and "notFound" not in str(e):
+                log(f"Cleanup: could not delete moment of {m['name']}: {e}")
+                continue
+        moments.remove(m)
+        gone += 1
+    if gone:
+        log(f"Cleanup: {gone} old student moments deleted")
+    return gone

@@ -634,6 +634,11 @@ def cleanup_drive(drive, state):
         log(f"Cleanup: {count} files, {freed // (1024 * 1024)} MB freed")
     try:
         used, limit = drive.storage()
+        try:
+            import progress
+            progress.cleanup_moments(drive, state, used, limit)
+        except Exception as e:
+            log(f"moment cleanup failed: {e}")
         if limit and used > 0.85 * limit:
             alert("storage", f"Google Drive প্রায় ভরে গেছে ({used * 100 // limit}% ব্যবহার হয়েছে)। "
                              "পুরনো ভিডিও নিজে থেকেই মুছে যাচ্ছে। তবুও এই মেসেজ বারবার এলে Claude-কে জানান।", 24)
