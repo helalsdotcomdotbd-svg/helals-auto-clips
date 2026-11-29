@@ -58,7 +58,8 @@ def caption(c, note=""):
             f"🎬 {html.escape(s['what_is_said_bn'])}\n\n"
             f"📝 {html.escape(s['description_bn'][:300])}\n"
             f"🏷 {html.escape(', '.join(s['tags'][:8]))}\n"
-            f"📂 {html.escape(c['source_name'])} ({s['start']}-{s['end']}) · <a href=\"{link}\">Drive</a>")
+            f"📂 {html.escape(c['source_name'])}{' (' + s['start'] + '-' + s['end'] + ')' if s.get('start') else ''}"
+            f" · <a href=\"{link}\">Drive</a>")
     if note:
         text = f"{note}\n\n{text}"
     return text
@@ -125,7 +126,11 @@ def send_for_approval(cid, c, src_local: Path, drive, note=""):
     note = "\n".join(x for x in (note, check) if x)
     fix_brand_seg(c["seg"])  # the centre's name always spelled exactly right (video text, captions, tags)
     out = WORK / f"{cid}.mp4"
-    render_clip(src_local, c["seg"], out)
+    if c["seg"].get("progress"):  # before / after video: built from the two kept moments
+        from progress import render_from_moments
+        render_from_moments(drive, c["seg"], out)
+    else:
+        render_clip(src_local, c["seg"], out)
     c["file_id"] = drive.upload(out, "drive_clips", "video/mp4")
     prev = telegram_copy(out, c["seg"]["kind"])
     dur, w, h = probe(prev)
@@ -195,6 +200,7 @@ def make_new(drive, state):
                         markup=tg.more_button(v["id"]))
     state.setdefault("sources", {})[v["id"]] = {"name": v["name"], "more_sent": True, "testi_checked": True}
     stamp = time.strftime("%y%m%d%H%M")
+    cids = [f"{stamp}{i:02d}" for i in range(1, len(segments) + 1)]
     for i, seg in enumerate(segments, 1):
         cid = f"{stamp}{i:02d}"
         c = {"seg": seg, "source_id": v["id"], "source_name": v["name"], "created": time.strftime("%Y-%m-%d")}
@@ -207,6 +213,15 @@ def make_new(drive, state):
         state["clips"][cid] = c
         save(drive, state)
         read_telegram(drive, state)  # button presses made while this long job runs are handled right away
+    try:  # before / after videos of students who spoke again
+        import progress
+        new = progress.save_moments(drive, state, src, v["id"], v["name"], segments, cids)
+        save(drive, state)
+        if new:
+            progress.make_pairs(drive, state, new, send_for_approval)
+            save(drive, state)
+    except Exception as e:
+        log(f"before/after step failed: {e}")
     src.unlink(missing_ok=True)
 
 
@@ -321,6 +336,16 @@ def redo_edits(drive, state):
                     seg[k] = e[k]
             if e.get("tags"):
                 seg["tags"] = e["tags"]
+            if seg.get("progress"):  # before / after video: only the texts change
+                old = c.get("file_id")
+                new_id = f"{cid}e"
+                state["clips"].pop(cid)
+                state["clips"][new_id] = c
+                send_for_approval(new_id, c, None, drive, note=f"✏️ নতুন সংস্করণ: {html.escape(e.get('reply_bn', ''))}")
+                if old:
+                    drive.delete(old)
+                save(drive, state)
+                continue
             if c["source_id"] not in cache:
                 src = WORK / f"src_{c['source_id']}.mp4"
                 cache[c["source_id"]] = drive.download(c["source_id"], src)

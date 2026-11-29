@@ -15,7 +15,8 @@ class Drive:
         self.svc = build("drive", "v3", credentials=google_creds(), cache_discovery=False)
         self.root = self._folder(CFG["drive_root_folder"], None)
         self.ids = {k: self._folder(CFG[k], self.root)
-                    for k in ("drive_inbox", "drive_clips", "drive_posted", "drive_rejected", "drive_processed")}
+                    for k in ("drive_inbox", "drive_clips", "drive_posted", "drive_rejected", "drive_processed",
+                          "drive_moments")}
 
     def _q(self, q, order="createdTime"):
         out, token = [], None

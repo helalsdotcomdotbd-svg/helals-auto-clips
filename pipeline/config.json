@@ -5,6 +5,8 @@
   "drive_posted": "3_Posted",
   "drive_rejected": "4_Rejected",
   "drive_processed": "5_Processed_Class_Videos",
+  "drive_moments": "6_Student_Moments",
+  "progress_min_days": 30,
   "max_segments_per_video": 6,
   "min_quality_score": 6,
   "design_variants": true,
