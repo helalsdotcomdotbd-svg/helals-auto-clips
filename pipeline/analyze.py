@@ -76,8 +76,8 @@ For EACH part return:
 - hashtags: 3-5 hashtags without spaces.
 
 STRICT HONESTY RULES (titles, overlay, description):
-- The centre's name must ALWAYS be written exactly as "HELAL'S English Centre" (English letters, also inside
-  Bangla sentences, e.g. "HELAL'S English Centre-এর ক্লাস"). Never write it in Bangla letters or any other spelling.
+- The centre's name must ALWAYS be spelled exactly: in Bangla text "হেলাল'স ইংলিশ সেন্টার" (e.g. "হেলাল'স ইংলিশ
+  সেন্টারের ক্লাস"), in English text "HELAL'S English Centre", hashtag #HELALSEnglishCentre. No other spelling.
 - 100% true to what is said in that part. Never invent facts.
 - Say a student is "speaking English" ONLY if language_spoken is "English" or mostly English AND a student speaks.
 - Do not mention durations ("3 months"), names, countries or results unless clearly said in that part.
@@ -481,8 +481,8 @@ These texts will be shown on a video and posted on YouTube/Facebook:
 1. Fix EVERY spelling, grammar and punctuation mistake in Bangla and English: wrong Bangla spelling (ি/ী, ু/ূ,
    ন/ণ, স/শ/ষ, conjuncts, হসন্ত), wrong English spelling or grammar, extra/missing spaces, broken words,
    mixed-up scripts, double punctuation. Use standard Bangla (Bangla Academy) spelling.
-2. The centre's name is ALWAYS exactly "HELAL'S English Centre" (English letters, even inside Bangla text, e.g.
-   "HELAL'S English Centre-এর ক্লাস"). Replace any other spelling (হেলালস ইংলিশ সেন্টার, Helals English Center...).
+2. The centre's name is ALWAYS spelled exactly: in Bangla text "হেলাল'স ইংলিশ সেন্টার" (e.g. "হেলাল'স ইংলিশ
+   সেন্টারের ক্লাস"), in English text "HELAL'S English Centre". Replace any other spelling (হেলালস ইংলিশ সেন্টার, Helals English Center...).
    Do NOT change the meaning, facts, names or tone. Do not make texts longer. Keep "{brand}" exactly.
    Never use the word "ভাই". No phone numbers in the description.
 3. tags and hashtags: fix spelling only, keep the same items (hashtags keep their # and have no spaces).

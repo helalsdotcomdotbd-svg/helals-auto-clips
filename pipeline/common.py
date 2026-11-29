@@ -42,19 +42,27 @@ def google_creds():
 import re as _re
 
 BRAND = "HELAL'S English Centre"
+BRAND_BN = "হেলাল'স ইংলিশ সেন্টার"   # approved by the teacher 2026-11-29
 _BN_SUFFIX = {"এ": "-এ", "ে": "-এ", "র": "-এর", "ের": "-এর", "এর": "-এর", "কে": "-কে"}
-_EN = _re.compile(r"(?i)(?<![#\w])hel+al[\s'’`ʼ]*s?\s*[-–]?\s*english\s*cent(?:re|er)\b")
-_BN = _re.compile(r"হেলা?ল[\s'’`ʼ]*(?:স|সের|এর|ের)?\s*(?:ইংলিশ|ইংলিস|ইংরেজি)\s*(?:সেন্টার|সেন্টর|সেন্টা র)(ের|এর|এ|ে|র|কে)?")
+_BN_SUFFIX_BN = {"এ": "ে", "ে": "ে", "র": "ের", "ের": "ের", "এর": "ের", "কে": "কে"}
+_EN = _re.compile(r"(?i)(?<![#\w])hel+al[\s'’`ʼ]*s?\s*[-–]?\s*english\s*cent(?:re|er)\b(?:\s*[-–]\s*(এর|এ|র|কে|ের|ে))?")
+_BN = _re.compile(r"হেলা?ল[\s'’`ʼ]*(?:স|সের|এর|ের)?\s*(?:ইংলিশ|ইংলিস|ইংরেজি)\s*(?:সেন্টার|সেন্টর|সেন্টা র)(\s?এর|ের|এ|ে|র|কে)?")
 _TAG = _re.compile(r"(?i)#hel+al'?s?english(?:centre|center)\b")
+_HAS_BN = _re.compile(r"[\u0980-\u09FF]")
 
 
 def fix_brand(text):
-    """Replace every spelling of the centre's name (English or Bangla) with the one correct form."""
+    """Write the centre's name one correct way: Bangla text gets the approved Bangla spelling,
+    English text gets "HELAL'S English Centre", hashtags stay #HELALSEnglishCentre."""
     if not isinstance(text, str) or not text:
         return text
     text = _TAG.sub("#HELALSEnglishCentre", text)
-    text = _EN.sub(BRAND, text)
-    text = _BN.sub(lambda m: BRAND + _BN_SUFFIX.get(m.group(1) or "", ""), text)
+    if _HAS_BN.search(text):
+        sub = lambda m: BRAND_BN + _BN_SUFFIX_BN.get((m.group(1) or "").strip(), "")
+        text = _EN.sub(sub, text)
+        text = _BN.sub(sub, text)
+    else:
+        text = _EN.sub(lambda m: BRAND, text)
     return text
 
 
