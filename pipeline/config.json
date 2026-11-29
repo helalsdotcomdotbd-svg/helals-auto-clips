@@ -7,7 +7,7 @@
   "drive_processed": "5_Processed_Class_Videos",
   "max_segments_per_video": 6,
   "min_quality_score": 6,
-  "design_variants": false,
+  "design_variants": true,
   "short_min_seconds": 20,
   "short_max_seconds": 60,
   "long_min_seconds": 60,
