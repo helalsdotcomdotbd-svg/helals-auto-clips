@@ -23,6 +23,10 @@ TASK: Find EVERY part of good quality (up to {max_n}). Two kinds:
 A) "long" = the COMPLETE practice/conversation between the teacher and ONE student, from where that
    student's turn starts (greeting / being called) to where it clearly ends. Keep it whole, do not cut
    the middle. {long_min}-{long_max} seconds. Use this when a student practises speaking for a while.
+   VERY IMPORTANT: when a student speaks English continuously for a long time (2, 5 or even 10+ minutes),
+   return that WHOLE stretch as ONE long part, from its very start to its very end. Never return only a small
+   piece of it and never split it into several parts. Pauses, noises, stumbles or Bangla slips inside it do
+   NOT end the stretch: an editor will cut those bits out later. You may ALSO return a short highlight from it.
 B) "short" = one strong highlight of {short_min}-{short_max} seconds for vertical Shorts/Reels.
    It must make sense on its own. A short may come from inside a long part.
 
@@ -189,6 +193,27 @@ def _wait(seconds):
         time.sleep(min(20, left))
 
 
+def join_stretches(found):
+    """Classes are heard in ~20 min pieces. A long stretch that crosses a piece border comes back as two long
+    parts that touch or overlap: join them into one, so a 10-minute English stretch stays one video."""
+    longs = sorted([s for s in found if s["kind"].lower().startswith("l")], key=lambda s: s["_st"])
+    others = [s for s in found if not s["kind"].lower().startswith("l")]
+    joined = []
+    for s in longs:
+        p = joined[-1] if joined else None
+        if p and s["_st"] <= p["_en"] + 5 and s.get("speaker") == p.get("speaker"):
+            if s["_en"] > p["_en"]:
+                p["_en"] = s["_en"]
+                p["end"] = s["end"]
+            p["quality_score"] = max(p["quality_score"], s["quality_score"])
+            p["is_testimonial"] = bool(p.get("is_testimonial") or s.get("is_testimonial"))
+            if s.get("language_spoken") != p.get("language_spoken"):
+                p["language_spoken"] = "Mixed"
+        else:
+            joined.append(s)
+    return joined + others
+
+
 def find_segments(video: Path, duration: float, request: str = ""):
     from google import genai
     from google.genai import types
@@ -274,6 +299,7 @@ def find_segments(video: Path, duration: float, request: str = ""):
     if failed:
         log(f"  {failed} of {len(starts)} parts could not be heard this time")
 
+    found = join_stretches(found)
     out = []
     for s in found:
         kind = "long" if s["kind"].lower().startswith("l") else "short"
@@ -349,6 +375,7 @@ Return:
   * "hello, can you hear me", connection problems, noise, coughing, off-topic or admin talk, boring waiting
   Give seconds from the START of this audio (start_s, end_s). Cut whole pauses / words / sentences, never in the
   middle of a word or of a good answer, and keep the conversation understandable.
+  For a long English stretch: keep ALL of the student's real speaking, only remove the bad bits between.
   Empty list only if the clip is truly clean from start to end.
 """
 
