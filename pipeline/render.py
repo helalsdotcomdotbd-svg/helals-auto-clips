@@ -50,7 +50,65 @@ def end_card_lines(w, h, duration, deep, white, gold, style):
     return out
 
 
-def hook_line(hook, x, y, style, panel_w, size, panel_color, bar_color):
+def theme(kind):
+    """Three designs, same System B colours, logo and font (brand rule: gold only for 1-2 accents + CTA):
+    class    = students speaking English in class (Deep Green panel, gold bar, green "লাইভ ক্লাস" tag)
+    praise   = student praise / testimonial (Brand Green panel, big gold quote mark, white frame, white tag)
+    progress = before / after of the same student (see render_progress)"""
+    c = CFG["colors"]
+    deep, white, gold = ass_color(c["background"]), ass_color(c["text"]), ass_color(c["accent"])
+    green = ass_color(c.get("brand_green", "#1A5F32"))
+    if not CFG.get("design_variants"):
+        return {"panel": deep, "text": white, "bar": gold, "badge": "", "frame": False, "quote": False}
+    if kind == "praise":
+        return {"panel": green, "text": white, "bar": gold, "badge": "ছাত্রের মতামত", "frame": white, "quote": True,
+                "badge_bg": white, "badge_fg": deep}
+    if kind == "progress":
+        return {"panel": deep, "text": white, "bar": gold, "badge": "আগে ও এখন", "frame": False, "quote": False,
+                "badge_bg": green, "badge_fg": white}
+    return {"panel": deep, "text": white, "bar": gold, "badge": "লাইভ ক্লাস", "frame": False, "quote": False,
+            "badge_bg": green, "badge_fg": white}
+
+
+def quote_shape(x, y, s, color, start, end, style, layer=5, extra=""):
+    """Big opening quote mark (“) drawn as a vector shape, s = height in px."""
+    k = s / 57
+    one = "m 0 30 b 0 13 13 0 30 0 l 30 10 b 20 10 12 18 12 28 b 14 26 18 25 22 25 b 31 25 38 32 38 41 b 38 50 31 57 22 57 b 10 57 0 47 0 30"
+    def scaled(dx):
+        res, i = [], 0
+        for t in one.split():
+            if t.isalpha():
+                res.append(t)
+                continue
+            v = float(t) + (dx if i % 2 == 0 else 0)
+            res.append(str(int(round(v * k))))
+            i += 1
+        return " ".join(res)
+    shape = scaled(0) + " " + scaled(46)
+    return [f"Dialogue: {layer},{start},{end},{style},,0,0,0,,{{\\an7\\pos({x},{y})\\1c{color}\\bord0\\shad0{extra}\\p1}}"
+            f"{shape}{{\\p0}}"]
+
+
+def pill_w(text, size):
+    return int(len(text) * size * 0.62 + size * 1.6)
+
+
+def pill_box(x, y, text, size, bg, fg, start, end, style):
+    """Rounded brand pill with text (x, y = centre). Width from the text length."""
+    if not text:
+        return []
+    h = int(size * 1.7)
+    w = pill_w(text, size)
+    r = h // 2
+    x0 = x - w // 2
+    cx = x0 + w // 2
+    shape = (f"m {r} 0 l {w - r} 0 b {w} 0 {w} {h} {w - r} {h} l {r} {h} b 0 {h} 0 0 {r} 0")
+    return [f"Dialogue: 7,{start},{end},{style},,0,0,0,,{{\\an7\\pos({x0},{y - h // 2})\\1c{bg}\\bord0\\shad0\\p1}}"
+            f"{shape}{{\\p0}}",
+            f"Dialogue: 8,{start},{end},{style},,0,0,0,,{{\\an5\\pos({cx},{y + 2})\\fs{size}\\1c{fg}\\bord0\\shad0}}{text}"]
+
+
+def hook_line(hook, x, y, style, panel_w, size, panel_color, bar_color, text_color=None, quote=False):
     """Big opening title: one solid brand panel with a gold bar on top, text pops in (80% -> 105% -> 100%)."""
     n = float(CFG.get("hook_seconds", 3))
     if not hook:
@@ -66,8 +124,10 @@ def hook_line(hook, x, y, style, panel_w, size, panel_color, bar_color):
         f"\\fad(0,250)\\p1}}m 0 0 l {panel_w} 0 {panel_w} {ph} 0 {ph}{{\\p0}}",
         f"Dialogue: 3,{t0},{t1},{style},,0,0,0,,{{\\an7\\pos({x0},{y0})\\1c{bar_color}\\bord0\\shad0"
         f"\\fad(0,250)\\p1}}m 0 0 l {panel_w} 0 {panel_w} 12 0 12{{\\p0}}",
-        f"Dialogue: 4,{t0},{t1},{style},,0,0,0,,{{\\an5\\pos({x},{y + 6}){pop}\\fad(0,250)}}{hook}",
-    ]
+        f"Dialogue: 4,{t0},{t1},{style},,0,0,0,,{{\\an5\\pos({x},{y + 6}){pop}\\fad(0,250)"
+        f"{('\\1c' + text_color + '\\shad0') if text_color else ''}}}{hook}",
+    ] + (quote_shape(x0 + 28, y0 - int(size * 0.45), int(size * 0.9), ass_color(CFG['colors']['accent']), t0, t1,
+                     style, 5, "\\fad(0,250)") if quote else [])
 
 
 def layout():
@@ -78,7 +138,7 @@ def layout():
     return bw, bh, top
 
 
-def write_ass(path: Path, title: str, duration: float, hook: str = ""):
+def write_ass(path: Path, title: str, duration: float, hook: str = "", kind: str = "class", extra=None):
     font = CFG["font_name"]
     c = CFG["colors"]
     white, gold, pill = ass_color(c["text"]), ass_color(c["accent"]), ass_color(c["cta_box"])
@@ -104,10 +164,20 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     full = f"{ts(0)},{ts(duration)}"
     lines = [
         f"Dialogue: 1,{full},Title,,0,0,0,,{wrap(title, 22)}",
-        f"Dialogue: 1,{full},Deco,,0,0,0,,{{\\pos({W // 2 - 60},{top - 44})\\p1}}m 0 0 l 120 0 120 8 0 8{{\\p0}}",
         f"Dialogue: 1,{full},CTA,,0,0,0,,{wrap(CFG['call_to_action'], 32)}",
     ]
-    lines += hook_line(wrap(hook, 16), W // 2, top + bh // 2, "Hook", W - 128, 108, ass_color(c["background"]), gold)
+    th = theme(kind)
+    if th["badge"]:
+        lines += pill_box(W // 2, top - 56, th["badge"], 40, th["badge_bg"], th["badge_fg"], ts(0), ts(duration), "Deco")
+    else:
+        lines.append(f"Dialogue: 1,{full},Deco,,0,0,0,,{{\\pos({W // 2 - 60},{top - 44})\\p1}}m 0 0 l 120 0 120 8 0 8{{\\p0}}")
+    if th["frame"]:  # thin frame around the video
+        fx, fy, fw, fh = 64 - 8, top - 8, bw + 16, bh + 16
+        lines.append(f"Dialogue: 0,{full},Deco,,0,0,0,,{{\\an7\\pos({fx},{fy})\\1a&HFF&\\3c{th['frame']}\\bord5\\shad0\\p1}}"
+                     f"m 0 0 l {fw} 0 {fw} {fh} 0 {fh}{{\\p0}}")
+    lines += hook_line(wrap(hook, 16), W // 2, top + bh // 2, "Hook", W - 128, 108, th["panel"], th["bar"],
+                       th["text"], th["quote"])
+    lines += extra(W, H, top, bh, "Deco") if extra else []
     lines += end_card_lines(W, H, duration, ass_color(c["background"]), white, gold, "End")
     path.write_text(head + "\n".join(lines) + "\n", encoding="utf-8-sig")
 
@@ -154,14 +224,15 @@ def ff_path(p):
     return str(p).replace("\\", "/").replace(":", r"\:")
 
 
-def render_short(video: Path, start: float, end: float, title: str, out_file: Path, hook: str = "", cuts=None):
+def render_short(video: Path, start: float, end: float, title: str, out_file: Path, hook: str = "", cuts=None,
+                 kind: str = "class", extra=None):
     joined = out_file.with_name(out_file.stem + "_joined.mp4")
     video, start, end = prepare(video, start, end, cuts, joined)
     zoom = float(CFG.get("video_zoom", 1.0))
     bw, bh, top = layout()
     dur = end - start
     ass_file = out_file.with_suffix(".ass")
-    write_ass(ass_file, title, dur, hook)
+    write_ass(ass_file, title, dur, hook, kind, extra)
     bg = CFG["colors"]["background"].lstrip("#")
     r = 24
     graph = (
@@ -190,7 +261,7 @@ def render_short(video: Path, start: float, end: float, title: str, out_file: Pa
 LW, LH = 1920, 1080
 
 
-def write_ass_long(path: Path, title: str, duration: float, hook: str = ""):
+def write_ass_long(path: Path, title: str, duration: float, hook: str = "", kind: str = "class", extra=None):
     font = CFG["font_name"]
     c = CFG["colors"]
     white, gold = ass_color(c["text"]), ass_color(c["accent"])
@@ -220,17 +291,26 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         f"Dialogue: 1,{ts(t0)},{ts(t_end)},Lower,,0,0,0,,{{\\fad(400,400)}}{wrap(title, 48)}",
         f"Dialogue: 1,{ts(cta_start)},{ts(duration)},CTA,,0,0,0,,{{\\fad(400,0)}}{CFG['call_to_action']}",
     ]
-    lines += hook_line(wrap(hook, 24), LW // 2, LH // 2, "Hook", 1640, 124, deep, gold)
+    th = theme(kind)
+    lines += hook_line(wrap(hook, 24), LW // 2, LH // 2, "Hook", 1640, 124, th["panel"], th["bar"], th["text"], th["quote"])
+    if th["badge"]:  # top-right corner, whole video
+        bw_ = pill_w(th["badge"], 40)
+        lines += pill_box(LW - 60 - bw_ // 2, 94, th["badge"], 40, th["badge_bg"], th["badge_fg"], ts(0), ts(duration), "CTA")
+    lines += extra(LW, LH, 0, LH, "CTA") if extra else []
+    if th["frame"]:  # thin line along the bottom edge
+        lines.append(f"Dialogue: 0,{ts(0)},{ts(duration)},CTA,,0,0,0,,{{\\an7\\pos(0,{LH - 10})\\1c{th['frame']}\\bord0\\shad0\\p1}}"
+                     f"m 0 0 l {LW} 0 {LW} 10 0 10{{\\p0}}")
     lines += end_card_lines(LW, LH, duration, deep, white, gold, "End")
     path.write_text(head + "\n".join(lines) + "\n", encoding="utf-8-sig")
 
 
-def render_long(video: Path, start: float, end: float, title: str, out_file: Path, hook: str = "", cuts=None):
+def render_long(video: Path, start: float, end: float, title: str, out_file: Path, hook: str = "", cuts=None,
+                kind: str = "class", extra=None):
     joined = out_file.with_name(out_file.stem + "_joined.mp4")
     video, start, end = prepare(video, start, end, cuts, joined)
     dur = end - start
     ass_file = out_file.with_suffix(".ass")
-    write_ass_long(ass_file, title, dur, hook)
+    write_ass_long(ass_file, title, dur, hook, kind, extra)
     bg = CFG["colors"]["background"].lstrip("#")
     # logo sits on a small brand-green card in the top-right corner (not directly on the busy video)
     graph = (
@@ -253,11 +333,77 @@ def render_long(video: Path, start: float, end: float, title: str, out_file: Pat
     return out_file
 
 
+# ---------- before / after of the same student ----------
+CARD_S = 2.0
+
+
+def _part(video, start, end, cuts, out):
+    """One part (good bits joined), normalised to 1920x1080, 30 fps, stereo 48 kHz so parts can be joined."""
+    tmp = out.with_name(out.stem + "_j.mp4")
+    v, a, b = prepare(video, start, end, cuts, tmp)
+    subprocess.run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-ss", f"{a:.2f}", "-to", f"{b:.2f}",
+                    "-i", str(v), "-vf", f"scale={LW}:{LH}:force_original_aspect_ratio=decrease,"
+                    f"pad={LW}:{LH}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30", "-af", "aresample=48000",
+                    "-ac", "2", "-c:v", "libx264", "-preset", "veryfast", "-crf", "16", "-c:a", "aac",
+                    "-b:a", "192k", str(out)], check=True)
+    tmp.unlink(missing_ok=True)
+    return b - a
+
+
+def render_progress(before, after, title, out_file: Path, hook="", kind="short", gap_text="",
+                    before_label="আগে", after_label="এখন"):
+    """before/after = (video, start, end, cuts). Plays the student's earlier answer, a short brand card
+    ("২ মাস পরে..."), then the same student now. Labels stay on screen so the change is clear."""
+    c = CFG["colors"]
+    deep, white, gold = ass_color(c["background"]), ass_color(c["text"]), ass_color(c["accent"])
+    grey = ass_color("#3A3A3A")
+    p1, p2 = out_file.with_name("pb_1.mp4"), out_file.with_name("pb_2.mp4")
+    card = out_file.with_name("pb_card.mp4")
+    d1 = _part(*before, p1)
+    d2 = _part(*after, p2)
+    subprocess.run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+                    "-f", "lavfi", "-i", f"color=c=0x{c['background'].lstrip('#')}:s={LW}x{LH}:r=30:d={CARD_S}",
+                    "-f", "lavfi", "-i", f"anullsrc=r=48000:cl=stereo:d={CARD_S}",
+                    "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest",
+                    str(card)], check=True)
+    joined = out_file.with_name("pb_all.mp4")
+    subprocess.run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", str(p1), "-i", str(card),
+                    "-i", str(p2), "-filter_complex",
+                    "[0:v]format=yuv420p[a];[1:v]format=yuv420p[b];[2:v]format=yuv420p[c];"
+                    "[a][0:a][b][1:a][c][2:a]concat=n=3:v=1:a=1[v][au]", "-map", "[v]", "-map", "[au]",
+                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "16", "-c:a", "aac", "-b:a", "192k",
+                    str(joined)], check=True)
+    t1, t2, t3 = d1, d1 + CARD_S, d1 + CARD_S + d2
+
+    def extra(w, h, top, bh, style):
+        short = w < h
+        size = 44 if short else 42
+        lx = (64 + 28 + pill_w(before_label, size) // 2) if short else (60 + pill_w(before_label, size) // 2)
+        ly = (top + 52) if short else 220
+        lx2 = (64 + 28 + pill_w(after_label, size) // 2) if short else (60 + pill_w(after_label, size) // 2)
+        out = pill_box(lx, ly, before_label, size, grey, white, ts(0), ts(t1), style)
+        out += pill_box(lx2, ly, after_label, size, white, deep, ts(t2), ts(t3), style)
+        big = 110 if short else 120
+        out += [f"Dialogue: 9,{ts(t1)},{ts(t2)},{style},,0,0,0,,{{\\an7\\pos(0,0)\\1c{deep}\\bord0\\shad0\\p1}}"
+                f"m 0 0 l {w} 0 {w} {h} 0 {h}{{\\p0}}",
+                f"Dialogue: 9,{ts(t1)},{ts(t2)},{style},,0,0,0,,{{\\an7\\pos({w // 2 - 70},{h // 2 - big})\\1c{gold}"
+                f"\\bord0\\shad0\\p1}}m 0 0 l 140 0 140 10 0 10{{\\p0}}",
+                f"Dialogue: 10,{ts(t1)},{ts(t2)},{style},,0,0,0,,{{\\an5\\pos({w // 2},{h // 2 + 20})\\fs{big}"
+                f"\\1c{white}\\bord0\\shad0\\fad(150,150)}}{gap_text or 'কিছুদিন পরে...'}"]
+        return out
+
+    fn = render_short if kind == "short" else render_long
+    fn(joined, 0, t3, title, out_file, hook, None, "progress", extra)
+    for f in (p1, p2, card, joined):
+        f.unlink(missing_ok=True)
+    return out_file
+
+
 # ---------- thumbnail for long (landscape) videos ----------
 TW, TH = 1280, 720
 
 
-def make_thumbnail(clip: Path, text: str, out_jpg: Path, tag: str = "লাইভ ক্লাস"):
+def make_thumbnail(clip: Path, text: str, out_jpg: Path, tag: str = "লাইভ ক্লাস", kind: str = "class"):
     """1280x720 brand thumbnail: Deep Green panel with big Bangla text and logo on the left, the most
     typical frame from the middle of the clip on the right, gold pill (accent only) at the bottom."""
     import json as _json
@@ -265,6 +411,9 @@ def make_thumbnail(clip: Path, text: str, out_jpg: Path, tag: str = "লাই�
     font = CFG["font_name"]
     deep, white, gold = ass_color(c["background"]), ass_color(c["text"]), ass_color(c["accent"])
     ctat = ass_color(c.get("cta_text", "#143F24"))
+    panel_hex = c["background"]
+    praise = CFG.get("design_variants") and kind == "praise"
+    pill_bg = white if praise else gold  # praise: white tag, the gold goes to the big quote mark
     dur = float(_json.loads(subprocess.run(
         ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "json", str(clip)],
         capture_output=True, text=True, check=True).stdout)["format"]["duration"])
@@ -279,6 +428,9 @@ def make_thumbnail(clip: Path, text: str, out_jpg: Path, tag: str = "লাই�
     n = lines.count(r"\N") + 1
     size = 100 if n <= 2 else 84 if n == 3 else 68
 
+    ty = TH // 2 + (50 if praise else 10)  # praise: text a bit lower to make room for the quote mark
+    quote_mark = (quote_shape(44, ty - int(size * 1.25 * n / 2) - 92, 76, gold, "0:00:00.00", "0:00:01.00",
+                              "Box", 2)[0] + "\n") if praise else ""
     ass = out_jpg.with_suffix(".ass")
     ass.write_text(f"""[Script Info]
 ScriptType: v4.00+
@@ -295,15 +447,16 @@ Style: Box,{font},10,{deep},{deep},&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 Dialogue: 0,0:00:00.00,0:00:01.00,Box,,0,0,0,,{{\\pos(508,0)\\1c{gold}\\p1}}m 0 0 l 12 0 12 {TH} 0 {TH}{{\\p0}}
-Dialogue: 1,0:00:00.00,0:00:01.00,Big,,0,0,0,,{{\\pos(44,{TH // 2 + 10})}}{lines}
-Dialogue: 1,0:00:00.00,0:00:01.00,Box,,0,0,0,,{{\\pos(44,{TH - 104})\\1c{gold}\\p1}}m 12 0 l 228 0 b 235 0 240 5 240 12 l 240 56 b 240 63 235 68 228 68 l 12 68 b 5 68 0 63 0 56 l 0 12 b 0 5 5 0 12 0{{\\p0}}
+Dialogue: 1,0:00:00.00,0:00:01.00,Big,,0,0,0,,{{\\pos(44,{ty})}}{lines}
+Dialogue: 1,0:00:00.00,0:00:01.00,Box,,0,0,0,,{{\\pos(44,{TH - 104})\\1c{pill_bg}\\p1}}m 12 0 l 228 0 b 235 0 240 5 240 12 l 240 56 b 240 63 235 68 228 68 l 12 68 b 5 68 0 63 0 56 l 0 12 b 0 5 5 0 12 0{{\\p0}}
 Dialogue: 2,0:00:00.00,0:00:01.00,Pill,,0,0,0,,{{\\pos(164,{TH - 72})}}{tag}
-""", encoding="utf-8-sig")
-    bg = c["background"].lstrip("#")
+{quote_mark}""", encoding="utf-8-sig")
+    bg = panel_hex.lstrip("#")
+    logo = LOGO
     graph = (f"color=c=0x{bg}:s={TW}x{TH}:d=1[bg];[bg][0:v]overlay=520:0[b1];"
              f"[b1]ass='{ff_path(ass)}':fontsdir='{ff_path(FONTS)}'[b2];"
              f"[1:v]scale=300:-1[lg];[b2][lg]overlay=44:40[v]")
-    subprocess.run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", str(frame), "-i", str(LOGO),
+    subprocess.run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", str(frame), "-i", str(logo),
                     "-filter_complex", graph, "-map", "[v]", "-frames:v", "1", "-q:v", "3", str(out_jpg)],
                    check=True)
     frame.unlink(missing_ok=True)

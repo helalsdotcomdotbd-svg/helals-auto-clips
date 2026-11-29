@@ -97,14 +97,15 @@ def render_clip(src: Path, seg: dict, out: Path):
     from render import render_short, render_long
     fn = render_short if seg["kind"] == "short" else render_long
     return fn(src, seg["start_s"], seg["end_s"], seg["overlay_title_bn"], out, seg.get("hook_bn", ""),
-              seg.get("cuts"))
+              seg.get("cuts"), "praise" if seg.get("is_testimonial") else "class")
 
 
 def make_thumb(clip: Path, seg: dict) -> Path:
     from render import make_thumbnail
     text = seg.get("thumb_text_bn") or seg.get("hook_bn") or seg["overlay_title_bn"]
     tag = "ছাত্রের প্রশংসা" if seg.get("is_testimonial") else "লাইভ ক্লাস"
-    return make_thumbnail(clip, text, clip.with_name(clip.stem + "_thumb.jpg"), tag)
+    return make_thumbnail(clip, text, clip.with_name(clip.stem + "_thumb.jpg"), tag,
+                          "praise" if seg.get("is_testimonial") else "class")
 
 
 def clip_len(seg):
