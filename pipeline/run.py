@@ -12,7 +12,7 @@ python run.py --check    -> only print whether there is work (used to skip the h
 import functools, html, os, re, subprocess, sys, time
 from pathlib import Path
 
-from common import CFG, WORK, log
+from common import CFG, WORK, log, fix_brand_seg
 import telegram as tg
 
 PENDING, AWAIT_EDIT, EDIT_REQ, APPROVED, POSTED, CANCELLED, ERROR = (
@@ -122,6 +122,7 @@ def send_for_approval(cid, c, src_local: Path, drive, note=""):
     check = ("✅ বানান ও ব্যাকরণ চেক করা হয়েছে" + (f" (ঠিক করা হয়েছে: {html.escape(fixed[:200])})" if fixed else "")
              if c["seg"].get("proofread") else "")
     note = "\n".join(x for x in (note, check) if x)
+    fix_brand_seg(c["seg"])  # the centre's name always spelled exactly right (video text, captions, tags)
     out = WORK / f"{cid}.mp4"
     render_clip(src_local, c["seg"], out)
     c["file_id"] = drive.upload(out, "drive_clips", "video/mp4")
@@ -429,6 +430,7 @@ def publish_approved(drive, state):
                 proofread(s)
             except Exception as e:
                 log(f"proofread failed: {e}")
+        fix_brand_seg(s)
         tags = list(dict.fromkeys(s["tags"] + CFG["base_tags"]))
         while tags and len(",".join(tags)) > 480:
             tags.pop()
