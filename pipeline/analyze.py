@@ -64,7 +64,7 @@ For EACH part return:
   the audience want to watch. You may polish and reword it nicely; it need not be word-for-word, but the core
   meaning must stay true (no claims the student did not make). E.g. student: "I can speak now" ->
   "এখন আমি ইংরেজিতে কথা বলতে পারি!"; student praises the class -> "এই ক্লাসই আমার ভয় দূর করেছে!" (only if true).
-- student_name: the student's first name ONLY if it is clearly said in this part, else "".
+- student_name: the featured student's name ONLY if you are sure of it, else "". Never guess a name.
 - seo_title: YouTube/Facebook title. Long: max 90 characters; short: max 70 characters. Put the main search
   phrase first. Use phrases people search for, where true: স্পোকেন ইংলিশ ক্লাস, লাইভ ক্লাস, ছাত্রের ইংরেজি
   প্র্যাকটিস, ইংরেজিতে কথা বলা, প্রবাসীদের জন্য ইংলিশ, Spoken English Class, English Speaking Practice.
@@ -305,7 +305,7 @@ def find_segments(video: Path, duration: float, request: str = ""):
     else:  # every testimonial is kept, on top of the best other parts
         keep = testis[:8] + others[:limit]
     out = sorted(keep, key=lambda x: x["start_s"])
-    out = verify_segments(client, model, audio, out, requested=bool(request))
+    out = verify_segments(client, model, audio, out, requested=bool(request), video=video)
     log(f"Gemini found {len(out)} good parts")
     for s in out:
         log(f"  [{s['kind']}] {s['start']}-{s['end']} ({s['language_spoken']}, {s['quality_score']}/10) {s['seo_title']}")
@@ -323,6 +323,11 @@ The texts written for it:
 2. Is every text 100% true to what is actually said and happens? Check especially: is English really spoken
    when the text says so, is it really a student speaking, are names/numbers/countries really said.
    Never use the word "ভাই". Phone numbers stay out of the description.
+3. STUDENT NAME: the attached pictures are frames from this clip (online class screen). The name label on the
+   speaking student's video tile is the true spelling. student_name = that name EXACTLY as written on screen
+   (same letters; write it in Bangla letters only when used inside Bangla text, as a faithful transliteration).
+   If the label is not readable or you are not sure who the featured student is, student_name = "" and REMOVE
+   every name from the texts. Any name in the texts that does not match the on-screen name must be fixed or removed.
 Return:
 - keep: false if the clip is not worth posting or makes no sense alone
 - quality_score: 1-10 after listening
@@ -334,12 +339,17 @@ Return:
   fine, but fix them if they claim anything the student did not really say or mean.
 - is_testimonial: true only if a student really praises, thanks or recommends the centre/teacher/class here.
   Such a clip is very valuable: keep it (keep=true) unless the praise is not real or cannot be heard.
-- cut_out: the weak bits INSIDE this clip that should be cut away so only the best remains (jump cuts):
-  long silences or pauses (over ~1.5 s), "hello, can you hear me", connection problems, off-topic or admin
-  talk, coughing, someone not answering, repeated false starts, boring waiting. Give seconds from the START
-  of this audio (start_s, end_s). Cut only whole pauses or whole sentences, never in the middle of a word or
-  of a good answer, keep the conversation understandable, and keep at least 70% of the clip.
-  Empty list if the clip is already tight.
+- student_name: see rule 3.
+- cut_out: be STRICT. The teacher wants only polished, beautiful moments; anything awkward must go (jump cuts):
+  * silences or pauses longer than ~1 s, long "umm / aaa" hesitation, waiting for an answer
+  * the student stumbling, getting stuck, unable to say the sentence, broken sentences that are then restarted
+    (keep only the good, complete attempt), wrong answers that are not part of a nice correction
+  * Bangla words or sentences the student slips into while the clip is about speaking English
+    (the teacher's short Bangla explanation may stay if it is the point of the clip)
+  * "hello, can you hear me", connection problems, noise, coughing, off-topic or admin talk, boring waiting
+  Give seconds from the START of this audio (start_s, end_s). Cut whole pauses / words / sentences, never in the
+  middle of a word or of a good answer, and keep the conversation understandable.
+  Empty list only if the clip is truly clean from start to end.
 """
 
 
@@ -350,6 +360,7 @@ class Cut(BaseModel):
 
 class Verify(BaseModel):
     cut_out: List[Cut]
+    student_name: str
     is_testimonial: bool
     keep: bool
     quality_score: int
@@ -362,41 +373,151 @@ class Verify(BaseModel):
     problem_bn: str
 
 
-def clean_cuts(seg, raw):
-    """Gemini's cut list (seconds from clip start) -> safe absolute [start, end] pairs in the source video."""
+MAX_CUT = 0.6  # at most 60% of a clip may be cut away; more than that means the clip itself is weak
+
+
+def min_len(seg):
+    return 12 if seg.get("kind") == "short" else 40
+
+
+def pause_cuts(seg, pauses, longer=1.0, leave=0.3):
+    """Every silence longer than ~1 s inside the clip is shortened to a natural 0.6 s gap (absolute seconds)."""
+    st, en = seg["start_s"], seg["end_s"]
+    return [[a + leave, b - leave] for a, b in pauses
+            if b - a > longer and a >= st + 0.5 and b <= en - 0.5]
+
+
+def merge_cuts(seg, cuts):
     st, en = seg["start_s"], seg["end_s"]
     out = []
-    for c in sorted(raw, key=lambda c: c.get("start_s", 0)):
-        a, b = st + float(c.get("start_s", 0)), st + float(c.get("end_s", 0))
-        a, b = max(a, st + 0.5), min(b, en - 0.5)  # never cut the very first / last moment
-        if b - a < 1.0:
+    for a, b in sorted(cuts):
+        a, b = max(a, st + 0.3), min(b, en - 0.3)  # never cut the very first / last moment
+        if b - a < 0.4:
             continue
         if out and a <= out[-1][1] + 0.3:
             out[-1][1] = max(out[-1][1], b)
         else:
-            out.append([round(a, 2), round(b, 2)])
-    removed = sum(b - a for a, b in out)
-    total = en - st
-    if removed > 0.3 * total or total - removed < (15 if seg.get("kind") == "short" else 40):
-        return []  # too much would be lost: keep the clip as it is
-    return out
+            out.append([a, b])
+    return [[round(a, 2), round(b, 2)] for a, b in out]
 
 
-def verify_segments(client, model, audio: Path, segs, requested=False):
+def cut_ok(seg, cuts):
+    total = seg["end_s"] - seg["start_s"]
+    removed = sum(b - a for a, b in cuts)
+    return removed <= MAX_CUT * total and total - removed >= min_len(seg)
+
+
+def clean_cuts(seg, raw, pauses=()):
+    """Gemini's cut list (seconds from clip start) + long silences -> safe absolute [start, end] pairs.
+    Returns None when so much is weak that the clip should not be posted."""
+    st = seg["start_s"]
+    ai = [[st + float(c.get("start_s", 0)), st + float(c.get("end_s", 0))] for c in raw]
+    ai = [c for c in ai if c[1] - c[0] >= 0.4]
+    quiet = pause_cuts(seg, pauses)
+    both = merge_cuts(seg, ai + quiet)
+    if cut_ok(seg, both):
+        return both
+    return None
+
+
+def joined_to_source(seg, t):
+    """A time in the joined (already cut) clip -> the time in the source video."""
+    from render import keep_ranges
+    for a, b in keep_ranges(seg["start_s"], seg["end_s"], seg.get("cuts")):
+        if t <= b - a:
+            return a + t
+        t -= b - a
+    return seg["end_s"]
+
+
+FINAL_PROMPT = """You are the strict final checker for a class clip of HELAL'S English Centre. The attached audio is the
+clip AFTER editing. The teacher wants zero awkward moments in it. Listen to all of it and list anything still not
+polished: pauses over ~1 s, hesitation, the student stumbling / stuck / restarting a sentence, Bangla slipping in
+while the student is speaking English, connection problems, noise, off-topic talk.
+Return clean=true only if nothing awkward is left. remaining: seconds from the START of this audio (start_s, end_s)
+of each awkward bit (whole words/sentences/pauses only). Clip context: {what}
+"""
+
+
+class Final(BaseModel):
+    clean: bool
+    remaining: List[Cut]
+
+
+def final_check(client, audio: Path, seg):
+    """Re-listen to the clip as it will really look after the cuts; cut what is still awkward.
+    Returns False if the clip cannot be made clean."""
+    from google.genai import types
+    from render import keep_ranges
+    parts = keep_ranges(seg["start_s"], seg["end_s"], seg.get("cuts"))
+    joined = audio.with_name("final_check.mp3")
+    filt = "".join(f"[0:a]atrim={a:.2f}:{b:.2f},asetpts=PTS-STARTPTS[a{i}];" for i, (a, b) in enumerate(parts))
+    filt += "".join(f"[a{i}]" for i in range(len(parts))) + f"concat=n={len(parts)}:v=0:a=1[out]"
+    try:
+        subprocess.run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", str(audio),
+                        "-filter_complex", filt, "-map", "[out]", "-b:a", "32k", str(joined)], check=True)
+        data = joined.read_bytes()
+    finally:
+        joined.unlink(missing_ok=True)
+    models = CFG.get("proofread_models") or [CFG["gemini_model"]]
+    for m in [x for x in dict.fromkeys(models + [CFG["gemini_model"]]) if x not in DEAD]:
+        try:
+            resp = client.models.generate_content(
+                model=m, contents=[types.Part.from_bytes(data=data, mime_type="audio/mp3"),
+                                   FINAL_PROMPT.format(what=seg.get("what_is_said_bn", ""))],
+                config=types.GenerateContentConfig(response_mime_type="application/json",
+                                                   response_schema=Final, temperature=0.1))
+            f = json.loads(resp.text)
+            break
+        except Exception as e:
+            if "NOT_FOUND" in str(e)[:80]:
+                DEAD.add(m)
+            log(f"  final check with {m} failed: {str(e)[:120]}")
+    else:
+        return True  # could not check: keep the clip as it is
+    extra = [[joined_to_source(seg, float(c["start_s"])), joined_to_source(seg, float(c["end_s"]))]
+             for c in f.get("remaining") or [] if float(c["end_s"]) - float(c["start_s"]) >= 0.4]
+    if f.get("clean") or not extra:
+        return True
+    both = merge_cuts(seg, (seg.get("cuts") or []) + extra)
+    if not cut_ok(seg, both):
+        return False
+    seg["cuts"] = both
+    log(f"  final check cut {len(extra)} more awkward bits")
+    return True
+
+
+def frames(video: Path, seg, out_dir: Path, n=3):
+    """A few small pictures from the clip so Gemini can read the students' name labels."""
+    pics = []
+    for k in range(n):
+        t = seg["start_s"] + (seg["end_s"] - seg["start_s"]) * (k + 1) / (n + 1)
+        f = out_dir / f"frame_{k}.jpg"
+        r = subprocess.run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-ss", f"{t:.2f}", "-i", str(video),
+                            "-frames:v", "1", "-vf", "scale=1280:-2", "-q:v", "4", str(f)])
+        if r.returncode == 0 and f.exists():
+            pics.append(f.read_bytes())
+            f.unlink()
+    return pics
+
+
+def verify_segments(client, model, audio: Path, segs, requested=False, video: Path = None):
     """Second pass: Gemini re-listens to each clip alone and corrects or drops it."""
     from google.genai import types
     keep = []
+    pauses = silences(audio)
     for i, s in enumerate(segs):
         part = audio.with_name(f"verify_{i}.mp3")
         try:
             subprocess.run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-ss", str(s["start_s"]),
                             "-to", str(s["end_s"]), "-i", str(audio), "-c", "copy", str(part)], check=True)
-            texts = {k: s.get(k) for k in ("kind", "language_spoken", "speaker", "what_is_said_bn",
+            texts = {k: s.get(k) for k in ("kind", "language_spoken", "speaker", "student_name", "what_is_said_bn",
                                            "overlay_title_bn", "hook_bn", "thumb_text_bn", "seo_title", "description_bn")}
             resp = client.models.generate_content(
                 model=model,
-                contents=[types.Part.from_bytes(data=part.read_bytes(), mime_type="audio/mp3"),
-                          VERIFY_PROMPT.format(seg=json.dumps(texts, ensure_ascii=False, indent=1))],
+                contents=[types.Part.from_bytes(data=part.read_bytes(), mime_type="audio/mp3")]
+                + [types.Part.from_bytes(data=b, mime_type="image/jpeg") for b in (frames(video, s, audio.parent) if video else [])]
+                + [VERIFY_PROMPT.format(seg=json.dumps(texts, ensure_ascii=False, indent=1))],
                 config=types.GenerateContentConfig(response_mime_type="application/json",
                                                    response_schema=Verify, temperature=0.1))
             v = json.loads(resp.text)
@@ -416,7 +537,22 @@ def verify_segments(client, model, audio: Path, segs, requested=False):
                 s[k] = v[k]
         s["quality_score"] = v["quality_score"]
         s["is_testimonial"] = bool(testi)
-        s["cuts"] = clean_cuts(s, v.get("cut_out") or [])
+        s["student_name"] = (v.get("student_name") or "").strip()
+        cuts = clean_cuts(s, v.get("cut_out") or [], pauses)
+        if cuts is None:
+            if testi or requested:  # still worth showing: cut at least the long silences
+                cuts = merge_cuts(s, pause_cuts(s, pauses))
+                cuts = cuts if cut_ok(s, cuts) else []
+            else:
+                log(f"  dropped: too many weak bits inside {s['start']}-{s['end']}")
+                continue
+        s["cuts"] = cuts
+        try:
+            if not final_check(client, audio, s) and not (testi or requested):
+                log(f"  dropped: still not clean after editing {s['start']}-{s['end']}")
+                continue
+        except Exception as e:
+            log(f"  final check failed ({e}); keeping the edit as it is")
         if s["cuts"]:
             log(f"  {len(s['cuts'])} weak bits cut out ({sum(b - a for a, b in s['cuts']):.0f} s)")
         if v.get("problem_bn"):
