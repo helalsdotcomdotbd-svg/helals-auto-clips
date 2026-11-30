@@ -675,9 +675,10 @@ def edit_copy_backlog(state):
 
 def make_edit_copies(drive, state, max_classes=3):
     """For clips made before edit copies existed: make them, so the big class videos can be deleted."""
+    from common import START
     for n, (sid, cids) in enumerate(edit_copy_backlog(state).items()):
-        if n >= max_classes:
-            break
+        if n >= max_classes or time.time() - START > 110 * 60:
+            break  # leave time for the rest of the run; the next run continues
         src = None
         try:
             src = drive.download(sid, WORK / "copy_source.mp4")

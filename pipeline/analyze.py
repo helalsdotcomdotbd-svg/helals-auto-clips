@@ -528,6 +528,25 @@ def frames(video: Path, seg, out_dir: Path, n=3):
     return pics
 
 
+def _verify_call(client, model, contents):
+    """Main model first; when it is out of quota or busy, the other free models listen instead."""
+    from google.genai import types
+    last = None
+    for m in [x for x in dict.fromkeys([model] + CFG.get("gemini_fallback_models", [])) if x not in DEAD]:
+        try:
+            return client.models.generate_content(
+                model=m, contents=contents,
+                config=types.GenerateContentConfig(response_mime_type="application/json",
+                                                   response_schema=Verify, temperature=0.1))
+        except Exception as e:
+            last = e
+            if "NOT_FOUND" in str(e)[:80]:
+                DEAD.add(m)
+            elif "RESOURCE_EXHAUSTED" not in str(e)[:80] and "UNAVAILABLE" not in str(e)[:80]:
+                raise
+    raise last
+
+
 def verify_segments(client, model, audio: Path, segs, requested=False, video: Path = None):
     """Second pass: Gemini re-listens to each clip alone and corrects or drops it."""
     from google.genai import types
@@ -540,13 +559,9 @@ def verify_segments(client, model, audio: Path, segs, requested=False, video: Pa
                             "-to", str(s["end_s"]), "-i", str(audio), "-c", "copy", str(part)], check=True)
             texts = {k: s.get(k) for k in ("kind", "language_spoken", "speaker", "student_name", "what_is_said_bn",
                                            "overlay_title_bn", "hook_bn", "thumb_text_bn", "seo_title", "description_bn")}
-            resp = client.models.generate_content(
-                model=model,
-                contents=[types.Part.from_bytes(data=part.read_bytes(), mime_type="audio/mp3")]
+            resp = _verify_call(client, model, [types.Part.from_bytes(data=part.read_bytes(), mime_type="audio/mp3")]
                 + [types.Part.from_bytes(data=b, mime_type="image/jpeg") for b in (frames(video, s, audio.parent) if video else [])]
-                + [VERIFY_PROMPT.format(seg=json.dumps(texts, ensure_ascii=False, indent=1))],
-                config=types.GenerateContentConfig(response_mime_type="application/json",
-                                                   response_schema=Verify, temperature=0.1))
+                + [VERIFY_PROMPT.format(seg=json.dumps(texts, ensure_ascii=False, indent=1))])
             v = json.loads(resp.text)
         except Exception as e:
             log(f"  verify failed for part {i + 1} ({e}); keeping first answer")

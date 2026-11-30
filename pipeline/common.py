@@ -1,4 +1,7 @@
-import json, os, time
+import json, os, socket, time
+
+socket.setdefaulttimeout(300)  # a stuck Google/Telegram connection must never hang the whole run
+START = time.time()
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent

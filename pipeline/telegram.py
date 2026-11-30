@@ -7,6 +7,25 @@ import requests
 API = "https://api.telegram.org/bot{token}/{method}"
 
 
+def fit(text, limit=1024):
+    """Shorten an HTML caption without breaking a tag or an &entity; (Telegram refuses broken HTML)."""
+    import re
+    if len(text) <= limit:
+        return text
+    t = text[:limit - 20]
+    if t.rfind("<") > t.rfind(">"):
+        t = t[:t.rfind("<")]
+    if t.rfind("&") > t.rfind(";"):
+        t = t[:t.rfind("&")]
+    opened = []
+    for close, name in re.findall(r"<(/?)(\w+)[^>]*>", t):
+        if close and opened and opened[-1] == name:
+            opened.pop()
+        elif not close:
+            opened.append(name)
+    return t.rstrip() + "…" + "".join(f"</{n}>" for n in reversed(opened))
+
+
 def _call(method, files=None, http_timeout=60, **params):
     url = API.format(token=os.environ["TELEGRAM_BOT_TOKEN"], method=method)
     data = {k: (json.dumps(v, ensure_ascii=False) if isinstance(v, (dict, list)) else v)
@@ -89,7 +108,7 @@ def get_updates(offset):
 def send_video(path: Path, caption: str, markup=None, width=None, height=None, duration=None):
     with open(path, "rb") as f:
         return _call("sendVideo", files={"video": (path.name, f, "video/mp4")}, http_timeout=900,
-                     chat_id=chat_id(), caption=caption[:1024], parse_mode="HTML",
+                     chat_id=chat_id(), caption=fit(caption), parse_mode="HTML",
                      supports_streaming="true", reply_markup=markup,
                      width=width, height=height, duration=duration)["message_id"]
 
@@ -97,7 +116,7 @@ def send_video(path: Path, caption: str, markup=None, width=None, height=None, d
 def send_photo(path: Path, caption: str = "", reply_to=None):
     with open(path, "rb") as f:
         return _call("sendPhoto", files={"photo": (path.name, f, "image/jpeg")}, http_timeout=120,
-                     chat_id=chat_id(), caption=caption[:1024], parse_mode="HTML",
+                     chat_id=chat_id(), caption=fit(caption), parse_mode="HTML",
                      reply_to_message_id=reply_to)["message_id"]
 
 
@@ -109,7 +128,7 @@ def send_message(text, markup=None, reply_to=None):
 
 def edit_caption(msg_id, caption, markup=None):
     try:
-        _call("editMessageCaption", chat_id=chat_id(), message_id=msg_id, caption=caption[:1024],
+        _call("editMessageCaption", chat_id=chat_id(), message_id=msg_id, caption=fit(caption),
               parse_mode="HTML", reply_markup=markup or {"inline_keyboard": []})
     except Exception as e:
         print("edit caption failed:", e)
