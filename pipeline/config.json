@@ -6,6 +6,7 @@
   "drive_rejected": "4_Rejected",
   "drive_processed": "5_Processed_Class_Videos",
   "drive_moments": "6_Student_Moments",
+  "drive_edit_copies": "7_Edit_Copies",
   "progress_min_days": 30,
   "max_segments_per_video": 6,
   "min_quality_score": 6,
@@ -77,7 +78,7 @@
   ],
   "facebook_second_page_delay_min": 90,
   "weekly_report": "Friday 21:00 BD",
-  "keep_class_days": 14,
+  "keep_class_days": 4,
   "keep_posted_days": 3,
   "keep_rejected_days": 3
 }

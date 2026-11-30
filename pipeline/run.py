@@ -114,6 +114,24 @@ def clip_len(seg):
     return sum(b - a for a, b in keep_ranges(seg["start_s"], seg["end_s"], seg.get("cuts")))
 
 
+EDIT_MARGIN = 30  # seconds kept before and after a clip, so a re-edit can still move its start/end
+
+
+def make_edit_copy(drive, c, src_local: Path):
+    """A small copy of just this clip's part of the class (plus a margin). With it a clip can be re-edited
+    after the big class video has been deleted from Drive, so class videos can go much sooner."""
+    seg = c["seg"]
+    a = max(0.0, seg["start_s"] - EDIT_MARGIN)
+    b = seg["end_s"] + EDIT_MARGIN
+    out = WORK / "edit_copy.mp4"
+    subprocess.run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-ss", f"{a:.2f}", "-to", f"{b:.2f}",
+                    "-i", str(src_local), "-vf", "scale='min(1920,iw)':-2", "-c:v", "libx264", "-preset",
+                    "veryfast", "-crf", "24", "-c:a", "aac", "-b:a", "128k", str(out)], check=True)
+    c["raw_id"] = drive.upload(out, "drive_edit_copies", "video/mp4")
+    c["raw_off"] = round(a, 2)
+    out.unlink(missing_ok=True)
+
+
 def send_for_approval(cid, c, src_local: Path, drive, note=""):
     from analyze import proofread
     try:
@@ -132,6 +150,11 @@ def send_for_approval(cid, c, src_local: Path, drive, note=""):
     else:
         render_clip(src_local, c["seg"], out)
     c["file_id"] = drive.upload(out, "drive_clips", "video/mp4")
+    if src_local and not c.get("raw_id"):
+        try:
+            make_edit_copy(drive, c, src_local)
+        except Exception as e:
+            log(f"edit copy failed: {e}")
     prev = telegram_copy(out, c["seg"]["kind"])
     dur, w, h = probe(prev)
     c["msg_id"] = tg.send_video(prev, caption(c, note), tg.buttons(cid), width=w, height=h, duration=int(dur))
@@ -327,6 +350,7 @@ def redo_edits(drive, state):
     cache = {}
     for cid, c in todo:
         seg = c["seg"]
+        times = (seg["start_s"], seg["end_s"], seg.get("cuts"), c.get("raw_id"))
         try:
             e = parse_edit(seg, c.get("edit_text", ""))
             if e.get("kind") in ("short", "long"):
@@ -346,24 +370,61 @@ def redo_edits(drive, state):
                     drive.delete(old)
                 save(drive, state)
                 continue
-            if c["source_id"] not in cache:
-                src = WORK / f"src_{c['source_id']}.mp4"
-                cache[c["source_id"]] = drive.download(c["source_id"], src)
-            src = cache[c["source_id"]]
+            gone = state.get("sources", {}).get(c["source_id"], {}).get("deleted")
+            if gone and c.get("raw_id"):
+                # the big class video was deleted: work on the clip's own small copy (times shifted)
+                key = "raw_" + c["raw_id"]
+                if key not in cache:
+                    cache[key] = drive.download(c["raw_id"], WORK / f"{key}.mp4")
+                src = cache[key]
+                off = c.get("raw_off", 0.0)
+            else:
+                if c["source_id"] not in cache:
+                    src = WORK / f"src_{c['source_id']}.mp4"
+                    cache[c["source_id"]] = drive.download(c["source_id"], src)
+                src = cache[c["source_id"]]
+                off = 0.0
+            if off:
+                seg["start_s"] -= off
+                seg["end_s"] -= off
+                seg["cuts"] = [[x - off, y - off] for x, y in seg.get("cuts") or []]
             total, _, _ = probe(src)
             seg["start_s"] = round(max(0.0, seg["start_s"] + float(e.get("start_shift_s") or 0)), 2)
             seg["end_s"] = round(min(total, seg["end_s"] + float(e.get("end_shift_s") or 0)), 2)
             if seg["end_s"] - seg["start_s"] < 5:
                 raise ValueError("clip became too short")
-            seg["start"], seg["end"] = fmt_len(seg["start_s"]), fmt_len(seg["end_s"])
+            raw_before = c.get("raw_id")
+            if off:
+                c["raw_id"] = "keep"  # do not make a new copy from the copy
+            else:
+                c.pop("raw_id", None)  # a fresh copy is made from the full class for the new start/end
             old = c.get("file_id")
             new_id = f"{cid}e"
             state["clips"].pop(cid)
             state["clips"][new_id] = c
-            send_for_approval(new_id, c, src, drive, note=f"✏️ নতুন সংস্করণ: {html.escape(e.get('reply_bn', ''))}")
+            try:
+                send_for_approval(new_id, c, src, drive, note=f"✏️ নতুন সংস্করণ: {html.escape(e.get('reply_bn', ''))}")
+            finally:
+                if off:  # back to times in the original class
+                    c["raw_id"] = raw_before
+                    seg["start_s"] = round(seg["start_s"] + off, 2)
+                    seg["end_s"] = round(seg["end_s"] + off, 2)
+                    seg["cuts"] = [[round(x + off, 2), round(y + off, 2)] for x, y in seg.get("cuts") or []]
+            seg["start"], seg["end"] = fmt_len(seg["start_s"]), fmt_len(seg["end_s"])
             if old:
                 drive.delete(old)
+            if not off and raw_before and raw_before != c.get("raw_id"):
+                try:
+                    drive.delete(raw_before)
+                except Exception:
+                    pass
         except Exception as ex:
+            if c["seg"] is seg and not seg.get("progress"):
+                seg["start_s"], seg["end_s"], cuts, raw = times
+                if cuts is not None:
+                    seg["cuts"] = cuts
+                if raw:
+                    c["raw_id"] = raw
             log(f"edit {cid} failed: {ex}")
             c["status"] = PENDING
             tg.send_message(f"⚠️ এডিট করা যায়নি ({html.escape(str(ex))[:200]})। আবার Re-edit চাপুন।",
@@ -597,6 +658,43 @@ def weekly_report(drive, state):
 
 
 # ---------- Drive cleanup ----------
+def edit_copy_backlog(state):
+    """Classes older than keep_class_days that are only kept because waiting clips have no edit copy."""
+    days = CFG.get("keep_class_days", 4)
+    seen = state.get("drive_seen", {})
+    out = {}
+    for cid, c in state["clips"].items():
+        sid = c.get("source_id")
+        if (c["status"] in (PENDING, AWAIT_EDIT, EDIT_REQ, ERROR) and not c.get("raw_id")
+                and not c.get("seg", {}).get("progress") and sid in seen
+                and not state.get("sources", {}).get(sid, {}).get("deleted")
+                and time.time() - seen[sid] > days * 86400):
+            out.setdefault(sid, []).append(cid)
+    return out
+
+
+def make_edit_copies(drive, state, max_classes=3):
+    """For clips made before edit copies existed: make them, so the big class videos can be deleted."""
+    for n, (sid, cids) in enumerate(edit_copy_backlog(state).items()):
+        if n >= max_classes:
+            break
+        src = None
+        try:
+            src = drive.download(sid, WORK / "copy_source.mp4")
+            for cid in cids:
+                make_edit_copy(drive, state["clips"][cid], src)
+            log(f"Edit copies made for {len(cids)} clips of {state['clips'][cids[0]].get('source_name')}")
+        except Exception as e:
+            log(f"edit copies for {sid} failed: {e}")
+        finally:
+            if src:
+                src.unlink(missing_ok=True)
+        save(drive, state)
+        read_telegram(drive, state)
+    if not edit_copy_backlog(state):
+        state["cleanup_at"] = 0  # delete the freed class videos in the next check
+
+
 def cleanup_drive(drive, state):
     """Every 6 hours: delete what is no longer needed so the free 15 GB never fills up.
     Class videos: CFG keep_class_days after their clips were made (the originals stay on the laptop),
@@ -606,8 +704,19 @@ def cleanup_drive(drive, state):
         return
     keep = {"drive_processed": CFG.get("keep_class_days", 14), "drive_posted": CFG.get("keep_posted_days", 3),
             "drive_rejected": CFG.get("keep_rejected_days", 3)}
+    try:
+        used0, limit0 = drive.storage()
+    except Exception:
+        used0, limit0 = 0, 0
+    tight = bool(limit0 and used0 > 0.8 * limit0)
+    # a class video is still needed only by waiting clips that have no small edit copy yet
     busy_sources = {c.get("source_id") for c in state["clips"].values()
-                    if c["status"] in (PENDING, AWAIT_EDIT, EDIT_REQ, ERROR)}
+                    if c["status"] in (PENDING, AWAIT_EDIT, EDIT_REQ, ERROR) and not c.get("raw_id")
+                    and not c.get("seg", {}).get("progress")}
+    if not tight:  # old classes not yet searched for praise moments wait for that search (unless Drive is tight)
+        scanned = set(state.get("testi_scanned", []))
+        busy_sources |= {sid for sid, v in state.get("sources", {}).items()
+                         if CFG.get("testimonial_backfill", True) and sid not in scanned and not v.get("testi_checked")}
     busy_sources |= {r.get("source_id") for r in state.get("requests", {}).values()
                      if r.get("status") in ("await", "ready", "working")}
     seen = state.setdefault("drive_seen", {})
@@ -629,6 +738,16 @@ def cleanup_drive(drive, state):
                 log(f"Cleanup: could not delete {f['name']}: {e}")
     for fid in [k for k in seen if k not in live]:
         seen.pop(fid)
+    for c in state["clips"].values():  # edit copies of posted or cancelled clips are no longer needed
+        if c.get("raw_id") and c["status"] in (POSTED, CANCELLED):
+            try:
+                drive.delete(c["raw_id"])
+                count += 1
+            except Exception as e:
+                if "404" not in str(e) and "notFound" not in str(e):
+                    log(f"Cleanup: could not delete an edit copy: {e}")
+                    continue
+            c.pop("raw_id", None)
     state["cleanup_at"] = now
     if count:
         log(f"Cleanup: {count} files, {freed // (1024 * 1024)} MB freed")
@@ -807,6 +926,7 @@ def main():
                         and not drive.list("drive_inbox", video_only=True))
                     or any(c.get("source_id") not in state.get("sources", {}) for c in state["clips"].values())
                     or any(n not in state.get("reprocessed", []) for n in CFG.get("reprocess", []))
+                    or bool(edit_copy_backlog(state))
                     or (due_slot(state) and queue(state)))
         print(f"work={'true' if busy else 'false'}")
         with open(os.environ.get("GITHUB_OUTPUT", os.devnull), "a") as f:
@@ -835,6 +955,7 @@ def main():
     redo_edits(drive, state)
     do_requests(drive, state)
     make_new(drive, state)
+    make_edit_copies(drive, state)
     testimonial_backfill(drive, state)
     do_requests(drive, state)
     # anything pressed during the long work above
