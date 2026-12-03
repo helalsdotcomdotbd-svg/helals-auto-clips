@@ -33,12 +33,24 @@ REPORT_HOUR_BD = 10      # the daily report goes out with the first run after 10
 
 
 # ---------- logins ----------
-def analytics_creds():
-    """The same Google login as uploads, but WITHOUT asking for fixed scopes: the token gets whatever the
-    teacher allowed. (Asking for a scope that was not allowed would break the login for everything.)"""
+LOGIN_FILE = "analytics_login.json"  # in Drive "HELAL Auto Clips", written by tools/youtube_analytics_login.py
+
+
+def analytics_creds(drive=None):
+    """A Google login that may read YouTube numbers. If the teacher gave the extra read-only permission
+    (tools/youtube_analytics_login.py saves that login in Drive), use it; else the normal upload login.
+    No fixed scopes are asked for: the token gets whatever the teacher allowed. (Asking for a scope that was
+    not allowed would break the login.)"""
     from google.oauth2.credentials import Credentials
     from google.auth.transport.requests import Request
-    creds = Credentials(token=None, refresh_token=os.environ["GOOGLE_REFRESH_TOKEN"],
+    token = os.environ["GOOGLE_REFRESH_TOKEN"]
+    if drive is not None:
+        try:
+            _, saved = drive.read_state(LOGIN_FILE)
+            token = saved.get("GOOGLE_REFRESH_TOKEN") or token
+        except Exception as e:
+            log(f"insights: analytics login file not readable: {e}")
+    creds = Credentials(token=None, refresh_token=token,
                         client_id=os.environ["GOOGLE_CLIENT_ID"],
                         client_secret=os.environ["GOOGLE_CLIENT_SECRET"],
                         token_uri="https://oauth2.googleapis.com/token")
@@ -76,7 +88,7 @@ def youtube_numbers(creds, ids):
                 out[it["id"]].update(views=int(st.get("viewCount", 0)), likes=int(st.get("likeCount", 0)),
                                      comments=int(st.get("commentCount", 0)))
     except Exception as e:
-        problems.append(f"youtube_data: {str(e)[:200]}")
+        problems.append(f"youtube_data: {str(e)[-300:]}")
     try:
         ya = build("youtubeAnalytics", "v2", credentials=creds, cache_discovery=False)
         start = (dt.date.today() - dt.timedelta(days=TRACK_DAYS + 10)).isoformat()
@@ -96,7 +108,7 @@ def youtube_numbers(creds, ids):
                          minutes=round(float(d.get("estimatedMinutesWatched", 0)), 1))
                 v.setdefault("views", int(d.get("views", 0)))
     except Exception as e:
-        problems.append(f"youtube_analytics: {str(e)[:200]}")
+        problems.append(f"youtube_analytics: {str(e)[-300:]}")
     return out, problems
 
 
@@ -191,7 +203,7 @@ def clip_seconds(seg):
         return round(float(seg.get("end_s", 0)) - float(seg.get("start_s", 0)), 1)
 
 
-def collect(state):
+def collect(state, drive=None):
     """Read the newest numbers of every clip posted in the last TRACK_DAYS days into state["stats"]."""
     import publish as pub
     pub.FB_STATE = state
@@ -205,7 +217,7 @@ def collect(state):
         if c.get("links", {}).get("YouTube"):
             ids[yt_id(c["links"]["YouTube"])] = cid
     try:
-        yt, probs = youtube_numbers(analytics_creds(), list(ids))
+        yt, probs = youtube_numbers(analytics_creds(drive), list(ids))
         problems += probs
     except Exception as e:
         yt = {}
@@ -479,7 +491,7 @@ def daily(drive, state, send, save):
     today = now.strftime("%Y-%m-%d")
     if now.hour < REPORT_HOUR_BD or state.get("insight_day") == today:
         return
-    posted = collect(state)
+    posted = collect(state, drive)
     state["insight_day"] = today
     if not posted:
         save(drive, state)
@@ -557,8 +569,9 @@ def daily(drive, state, send, save):
 def probe():
     from drive import Drive
     import publish as pub
-    _, state = Drive().read_state()
-    creds = analytics_creds()
+    drive = Drive()
+    _, state = drive.read_state()
+    creds = analytics_creds(drive)
     print("Google scopes:", " ".join(s.rsplit("/", 1)[-1] for s in granted_scopes(creds)))
     posted = sorted([c for c in state.get("clips", {}).values() if c["status"] == "posted"],
                     key=lambda c: c.get("posted_at", 0))
@@ -597,10 +610,11 @@ def dry_run():
     """Make today's report from the real numbers but only PRINT it (nothing saved, nothing sent)."""
     global REPORT_HOUR_BD
     from drive import Drive
-    _, state = Drive().read_state()
+    drive = Drive()
+    _, state = drive.read_state()
     state.pop("insight_day", None)
     REPORT_HOUR_BD = 0
-    daily(None, state, print, lambda d, s: None)
+    daily(drive, state, print, lambda d, s: None)
     print("LEARNINGS:", json.dumps(state.get("learnings"), ensure_ascii=False, indent=1))
     print("EDITOR NOTES:", editor_notes(state))
     print("SHORT LIMITS:", short_limits(state))
