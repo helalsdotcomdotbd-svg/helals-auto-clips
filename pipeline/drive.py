@@ -1,5 +1,5 @@
 """Google Drive folders used as the inbox and the clip queue."""
-import io, json
+import io, json, time
 from pathlib import Path
 
 from googleapiclient.discovery import build
@@ -91,8 +91,14 @@ class Drive:
         tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
         media = MediaFileUpload(str(tmp), mimetype="application/json")
         if fid:
-            self.svc.files().update(fileId=fid, media_body=media).execute()
-            return fid
+            for attempt in range(4):  # Drive sometimes answers 500 for a moment
+                try:
+                    self.svc.files().update(fileId=fid, media_body=media).execute()
+                    return fid
+                except Exception:
+                    if attempt == 3:
+                        raise
+                    time.sleep(5 * (attempt + 1))
         return self.svc.files().create(body={"name": name, "parents": [self.root]},
                                        media_body=media, fields="id").execute()["id"]
 

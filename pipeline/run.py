@@ -132,6 +132,47 @@ def make_edit_copy(drive, c, src_local: Path):
     out.unlink(missing_ok=True)
 
 
+def final_review(c, src_local: Path, out: Path, rounds=2):
+    """Gemini watches the FINISHED clip like a senior editor: what is it for, will viewers like it, and is
+    anything still ugly (stuck, fillers, noise, Bangla slips in English talk...). Ugly bits are cut and the clip
+    is made again, then checked again. Returns a note for the teacher, or "drop" if it is not worth sending."""
+    from analyze import review_clip, review_cuts
+    seg = c["seg"]
+    keep_anyway = seg.get("is_testimonial") or c.get("requested")
+    extra_cuts, r = 0, None
+    for n in range(rounds):
+        try:
+            r = review_clip(out, seg)
+        except Exception as e:
+            log(f"  final review failed: {e}")
+            r = None
+        if r is None:
+            return "⚠️ শেষ যাচাই করা যায়নি (Gemini ব্যস্ত বা সীমা শেষ)। দেখে Approve করুন।" + (
+                f"\n✂️ শেষ যাচাইয়ে আরও {extra_cuts}টি অসুন্দর অংশ কাটা হয়েছে" if extra_cuts else "")
+        log(f"  final review: {r['verdict']} {r['interest_score']}/10, {len(r.get('cut') or [])} bits to cut")
+        if r["verdict"] == "drop" and not keep_anyway and r["interest_score"] <= 4:
+            log("  dropped by the final review")
+            return "drop"
+        if not r.get("cut"):
+            break
+        new = review_cuts(seg, r)
+        if new is None:  # too much is bad
+            if keep_anyway:
+                break
+            log("  dropped: too much would have to be cut")
+            return "drop"
+        if new == (seg.get("cuts") or []):
+            break
+        extra_cuts += len(r["cut"])
+        seg["cuts"] = new
+        render_clip(src_local, seg, out)
+    note = (f"🔎 শেষ যাচাই: {html.escape(r['purpose_bn'])}\n"
+            f"👥 দর্শকের প্রতিক্রিয়া: {html.escape(r['audience_reaction_bn'])} (আগ্রহ {r['interest_score']}/10)")
+    if extra_cuts:
+        note += f"\n✂️ শেষ যাচাইয়ে আরও {extra_cuts}টি অসুন্দর অংশ কেটে নতুন করে বানানো হয়েছে"
+    return note.translate(BN_DIGITS)
+
+
 def send_for_approval(cid, c, src_local: Path, drive, note=""):
     from analyze import proofread
     try:
@@ -149,6 +190,13 @@ def send_for_approval(cid, c, src_local: Path, drive, note=""):
         render_from_moments(drive, c["seg"], out)
     else:
         render_clip(src_local, c["seg"], out)
+        verdict = final_review(c, src_local, out)
+        if verdict == "drop":
+            out.unlink(missing_ok=True)
+            c["status"] = CANCELLED
+            c["dropped"] = "final review"
+            return
+        note = "\n".join(x for x in (note, verdict) if x)
     c["file_id"] = drive.upload(out, "drive_clips", "video/mp4")
     if src_local and not c.get("raw_id"):
         try:

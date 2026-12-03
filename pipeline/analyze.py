@@ -721,3 +721,100 @@ def proofread(seg: dict) -> str:
         return note
     seg["proofread"] = False
     return ""
+
+
+# ---------- final review of the FINISHED clip (what the teacher and the audience will really see) ----------
+REVIEW_PROMPT = """You are the senior video editor of HELAL'S English Centre (spoken English for Bangladeshi expatriates).
+Watch and listen to this FINISHED clip exactly as the audience will see it. The first {hook} seconds show a title
+overlay and the last seconds may show an end card; judge the class content.
+Clip info: {info}
+
+1. Understand it: what is happening, what is the clip's purpose and main theme, what does the audience get from it,
+   and how will Bangladeshi expatriates react: will it make them interested in joining the centre?
+2. Find EVERY moment that looks or sounds bad and should be cut so the clip feels polished and professional:
+   - the student getting stuck, long hesitation, "umm/aaa", stammering, restarting the same sentence
+   - silences or waiting over ~1 s, noises, coughing, connection problems, "can you hear me"
+   - if the clip is about speaking ENGLISH: any Bangla the student slips into in the middle
+     (the teacher's short Bangla explanation may stay only if it is clearly part of the lesson)
+   - if the clip is a Bangla explanation/practice: awkward, off-topic or unclear bits
+   - anything embarrassing or boring that would make viewers scroll away
+   Give each as seconds in THIS video (start_s, end_s). Whole words/sentences/pauses only; never cut a good answer
+   in half; the result must still make sense. Do not list anything inside the first {hook} seconds.
+Return:
+- purpose_bn: 1 short Bangla sentence: what this clip shows and why it is good for the audience
+- audience_reaction_bn: 1 short Bangla sentence: how viewers will likely feel
+- interest_score: 1-10, how much this clip would make viewers interested in the centre
+- cut: the list of bad moments ([] if none)
+- verdict: "good" (nothing to cut), "fix" (good after the cuts) or "drop" (not worth posting even after cuts)
+"""
+
+
+class Review(BaseModel):
+    purpose_bn: str
+    audience_reaction_bn: str
+    interest_score: int
+    cut: List[Cut]
+    verdict: str
+
+
+def review_clip(clip: Path, seg):
+    """Gemini watches the finished clip. Returns the Review dict, or None if no model could do it."""
+    from google import genai
+    from google.genai import types
+    small = clip.with_name(clip.stem + "_review.mp4")
+    subprocess.run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", str(clip), "-vf",
+                    "scale='if(gt(iw,ih),640,-2)':'if(gt(iw,ih),-2,640)',fps=2", "-c:v", "libx264", "-preset",
+                    "veryfast", "-crf", "30", "-c:a", "aac", "-b:a", "48k", "-ac", "1", str(small)], check=True)
+    client = genai.Client(api_key=os.environ["GEMINI_API_KEY"], http_options=types.HttpOptions(api_version="v1beta"))
+    info = json.dumps({k: seg.get(k) for k in ("kind", "language_spoken", "speaker", "what_is_said_bn",
+                                               "overlay_title_bn", "is_testimonial")}, ensure_ascii=False)
+    prompt = REVIEW_PROMPT.format(hook=int(CFG.get("hook_seconds", 3)), info=info)
+    f = None
+    try:
+        f = client.files.upload(file=str(small))
+        for _ in range(60):
+            f = client.files.get(name=f.name)
+            if f.state and f.state.name == "ACTIVE":
+                break
+            _wait(5)
+        models = CFG.get("review_models") or [CFG["gemini_model"]] + CFG.get("gemini_fallback_models", [])
+        for m in [x for x in dict.fromkeys(models) if x not in DEAD]:
+            for attempt in range(2):
+                try:
+                    resp = client.models.generate_content(
+                        model=m, contents=[f, prompt],
+                        config=types.GenerateContentConfig(response_mime_type="application/json",
+                                                           response_schema=Review, temperature=0.1))
+                    return json.loads(resp.text)
+                except Exception as e:
+                    msg = str(e)[:120]
+                    log(f"  final review with {m} failed: {msg}")
+                    if "NOT_FOUND" in msg:
+                        DEAD.add(m)
+                        break
+                    if "RESOURCE_EXHAUSTED" in msg:
+                        break
+                    _wait(30)
+        return None
+    finally:
+        small.unlink(missing_ok=True)
+        if f is not None:
+            try:
+                client.files.delete(name=f.name)
+            except Exception:
+                pass
+
+
+def review_cuts(seg, review):
+    """Review times are in the finished clip -> absolute source times, merged with the existing cuts.
+    Returns the new cut list, or None if that would cut away too much."""
+    hook = float(CFG.get("hook_seconds", 3))
+    extra = []
+    for c in review.get("cut") or []:
+        a, b = max(float(c["start_s"]), hook), float(c["end_s"])
+        if b - a >= 0.4:
+            extra.append([joined_to_source(seg, a), joined_to_source(seg, b)])
+    if not extra:
+        return seg.get("cuts") or []
+    both = merge_cuts(seg, (seg.get("cuts") or []) + extra)
+    return both if cut_ok(seg, both) else None
