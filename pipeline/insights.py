@@ -280,6 +280,48 @@ def table(state, posted):
     return rows
 
 
+def per_day(r):
+    """Fair views number: views at 48 h if we have it, else views per day of age (first week)."""
+    if r.get("views_at_48h") is not None:
+        return r["views_at_48h"] / 2
+    return r["total_views"] / max(1.0, min(r["age_days"], 7))
+
+
+def summary(rows):
+    """Averages per group (short/long, praise/class, language, posting time, page), so Gemini (and the
+    teacher) see real comparisons instead of guessing from a long list."""
+    def avg(xs):
+        xs = [x for x in xs if x is not None]
+        return round(sum(xs) / len(xs), 1) if xs else None
+
+    def keep(r, k):
+        return (r.get("fb_still_watching_pct") or {}).get(k)
+
+    hook_key = "after_hook_%ds" % (float(CFG.get("hook_seconds", 3)) + 2)
+    groups = {}
+    for r in rows:
+        if r["age_days"] < 1:
+            continue
+        keys = [f"kind={r['kind']}", f"testimonial={r['testimonial']}", f"language={r['language']}",
+                f"posted_at={r['posted_bd'][-5:]}", f"{r['kind']}_seconds={'<=35' if r['seconds'] <= 35 else '36-60' if r['seconds'] <= 60 else '61-180' if r['seconds'] <= 180 else '>180'}"]
+        for k in keys:
+            groups.setdefault(k, []).append(r)
+    out = {}
+    for k, rs in sorted(groups.items()):
+        out[k] = {"clips": len(rs), "views_per_day": avg(per_day(r) for r in rs),
+                  "still_watching_after_hook_pct": avg(keep(r, hook_key) for r in rs),
+                  "still_watching_at_end_pct": avg(keep(r, "at_end") for r in rs),
+                  "fb_avg_seconds_watched": avg(avg(f.get("avg_sec") for f in r["fb_pages"]) for r in rs),
+                  "likes": avg(sum(f.get("likes", 0) for f in r["fb_pages"]) + r["yt"].get("likes", 0) for r in rs)}
+    pages = {}
+    for r in rows:
+        for i, f in enumerate(r["fb_pages"]):
+            pages.setdefault(f"facebook_page_{i + 1}", []).append(f.get("views", 0))
+    for k, v in pages.items():
+        out[k] = {"clips": len(v), "avg_views": avg(v)}
+    return out
+
+
 # ---------- learning ----------
 LEARN_PROMPT = """You are the growth analyst and senior video editor of HELAL'S English Centre: a Bangladeshi
 spoken-English school. Our clips are REAL class recordings (social proof): students really speaking in a live
@@ -293,6 +335,10 @@ fb_still_watching_pct = % of Facebook viewers still watching just after the open
 and at the end: this shows exactly where people leave. Every clip opens with a {hook}-second big hook text).
 Missing numbers mean the platform did not tell us yet (very new clips or no access) - do not treat them as 0.
 {rows}
+
+Averages per group (views_per_day is fair across old and new clips; base your comparisons on these numbers and
+quote them in simple words):
+{summary}
 
 What we learned before (keep a lesson unless the new numbers clearly contradict it):
 {previous}
@@ -351,12 +397,13 @@ def learn(state, rows):
          for cid, c in waiting]
     prev = state.get("learnings", {})
     prompt = LEARN_PROMPT.format(
-        rows=json.dumps(rows, ensure_ascii=False), queue=json.dumps(q, ensure_ascii=False) if q else "(none)",
+        rows=json.dumps(rows, ensure_ascii=False), summary=json.dumps(summary(rows), ensure_ascii=False, indent=0),
+        queue=json.dumps(q, ensure_ascii=False) if q else "(none)",
         previous=json.dumps(prev.get("editor_rules", []), ensure_ascii=False) if prev else "(nothing yet)",
         smin=CFG["short_min_seconds"], smax=CFG["short_max_seconds"], hook=int(CFG.get("hook_seconds", 3)))
     client = genai.Client(api_key=os.environ["GEMINI_API_KEY"], http_options=types.HttpOptions(api_version="v1beta"))
     models = CFG.get("insight_models") or ["gemini-flash-latest", "gemini-2.5-flash", "gemini-flash-lite-latest"]
-    for m in models:
+    for m in [x for x in models for _ in (0, 1)]:  # each model gets a second try (busy servers)
         try:
             resp = client.models.generate_content(
                 model=m, contents=prompt,
@@ -377,6 +424,7 @@ def learn(state, rows):
             return out
         except Exception as e:
             log(f"insights: learn with {m} failed: {str(e)[:150]}")
+            time.sleep(20 if "503" in str(e) or "UNAVAILABLE" in str(e) else 2)
     return None
 
 
@@ -458,19 +506,30 @@ def daily(drive, state, send, save):
     if prev:
         lines.append(f"👀 গত এক দিনে নতুন দেখা: YouTube {_bn(max(0, yt_now - prev.get('yt', 0)))} বার · "
                      f"Facebook {_bn(max(0, fb_now - prev.get('fb', 0)))} বার")
-    lines.append(f"📈 গত {_bn(TRACK_DAYS)} দিনের {_bn(len(posted))}টি ভিডিও মোট দেখা: YouTube {_bn(yt_now)} · "
-                 f"Facebook {_bn(fb_now)}")
+    yt_ok = any(stats.get(cid, {}).get("yt") for cid in posted)
+    lines.append(f"📈 গত {_bn(TRACK_DAYS)} দিনের {_bn(len(posted))}টি ভিডিও মোট দেখা: "
+                 f"YouTube {_bn(yt_now) if yt_ok else '(হিসাব এখনো পাচ্ছি না)'} · Facebook {_bn(fb_now)}")
+    # where people leave (Facebook watch curves), for Shorts and long videos
+    hook_key = "after_hook_%ds" % (float(CFG.get("hook_seconds", 3)) + 2)
+    for kind, word in (("short", "শর্ট"), ("long", "বড়")):
+        ks = [r["fb_still_watching_pct"] for r in rows if r["kind"] == kind and r.get("fb_still_watching_pct")]
+        if len(ks) >= 2:
+            a = round(sum(k[hook_key] for k in ks) / len(ks))
+            e = round(sum(k["at_end"] for k in ks) / len(ks))
+            lines.append(f"📉 {word} ভিডিওতে শুরুর বড় লেখা শেষ হওয়ার পর ({_bn(int(float(CFG.get('hook_seconds', 3)) + 2))} সেকেন্ডে) "
+                         f"থাকে {_bn(a)}% দর্শক, শেষ পর্যন্ত দেখে {_bn(e)}%")
     # best and weakest among clips at least a day old
     ripe = [(cid, c) for cid, c in posted.items() if time.time() - c.get("posted_at", 0) > 86400]
     if len(ripe) >= 2:
+        byid = {r["id"]: r for r in rows}
+
         def score(x):
-            s = stats.get(x[0], {})
-            return views_at(s, 48) or total_views(s)
+            return per_day(byid[x[0]])
         ripe.sort(key=score, reverse=True)
         for icon, word, (cid, c) in (("🏆", "সবচেয়ে ভালো", ripe[0]), ("🔻", "সবচেয়ে দুর্বল", ripe[-1])):
             s = stats.get(cid, {})
             extra = f" · গড়ে {_bn(int(s['yt']['avg_pct']))}% দেখেছে" if s.get("yt", {}).get("avg_pct") else ""
-            lines.append(f"{icon} {word}: {_short_title(c)} ({_bn(total_views(s))} বার{extra})")
+            lines.append(f"{icon} {word}: {_short_title(c)} (দিনে গড়ে {_bn(round(score((cid, c))))} বার দেখা{extra})")
     L = state.get("learnings") or {}
     if L and L.get("at", 0) > time.time() - 2 * 86400:
         if L.get("report_bn"):
