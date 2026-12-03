@@ -118,10 +118,15 @@ def _num(v):
 def facebook_numbers(token, video_id):
     """Whatever Facebook tells about one video/reel: plays, average seconds watched, reactions/comments/shares.
     Facebook keeps renaming its metrics, so all metrics it returns are read and the known names picked."""
-    raw = {}
+    raw, curve = {}, None
     r = requests.get(f"{FB_API}/{video_id}/video_insights", params={"access_token": token}, timeout=60)
     for m in (r.json().get("data") or []) if r.ok else []:
         vals = m.get("values") or [{}]
+        if "retention_graph" in m.get("name", "") and isinstance(vals[-1].get("value"), dict):
+            # share of viewers still watching at 41 points through the video (0 = start, 40 = end)
+            g = vals[-1]["value"]
+            curve = [round(100 * float(g[k])) for k in sorted(g, key=lambda x: int(x))]
+            continue
         val = _num(vals[-1].get("value"))
         if val is not None:
             raw[m.get("name", "")] = val
@@ -136,7 +141,7 @@ def facebook_numbers(token, video_id):
             out["views"] = int(max(cand))
     for k, v in raw.items():
         if "avg_time_watched" in k:
-            out["avg_sec"] = round(v / 1000, 1) if v > 1000 else round(v, 1)  # Facebook gives milliseconds
+            out["avg_sec"] = round(v / 1000, 1)  # Facebook gives milliseconds
         if "social_actions" in k or k in ("post_video_likes_by_reaction_type",):
             out["engage"] = int(out.get("engage", 0) + v)
         if "followers" in k:
@@ -151,8 +156,29 @@ def facebook_numbers(token, video_id):
             out["likes"] = int(j.get("likes", {}).get("summary", {}).get("total_count", 0))
     except Exception:
         pass
+    if curve and len(curve) > 2:
+        out["curve"] = curve
     out["_raw"] = sorted(raw)
     return out
+
+
+def keep_points(fb, length):
+    """From the Facebook watch curves (weighted by views): % of viewers still watching right after the
+    opening hook, at 10 s, at half and at the end. This shows exactly WHERE people leave."""
+    curves = [(f.get("views", 0) or 1, f["curve"]) for f in fb if f.get("curve")]
+    if not curves or not length:
+        return None
+    w = sum(v for v, _ in curves)
+
+    def at(sec):
+        out = 0.0
+        for v, c in curves:
+            i = min(len(c) - 1, max(0, round(sec / length * (len(c) - 1))))
+            out += v * c[i]
+        return round(out / w)
+    hook = float(CFG.get("hook_seconds", 3))
+    return {"after_hook_%ds" % (hook + 2): at(hook + 2), "at_10s": at(10) if length > 12 else None,
+            "at_half": at(length / 2), "at_end": at(length)}
 
 
 # ---------- collecting ----------
@@ -245,8 +271,9 @@ def table(state, posted):
             "cuts": len(seg.get("cuts") or []), "our_score": seg.get("quality_score"),
             "review_interest": (seg.get("review") or {}).get("interest_score"),
             "requested_by_teacher": bool(c.get("requested")),
-            "yt": s.get("yt", {}), "fb_pages": fb,
+            "yt": s.get("yt", {}), "fb_pages": [{k: v for k, v in f.items() if k != "curve"} for f in fb],
             "fb_avg_watch_pct": round(100 * sum(fb_avg) / len(fb_avg) / length, 1) if fb_avg and length else None,
+            "fb_still_watching_pct": keep_points(fb, length),
             "total_views": total_views(s), "views_at_48h": views_at(s, 48),
         })
     return rows
@@ -260,7 +287,9 @@ YouTube + 2 Facebook pages. Goal: people watch, trust the centre, and message Wh
 
 Here are ALL clips we posted recently with their numbers (yt = YouTube: views, likes, comments, avg_pct =
 average % of the video watched, avg_sec = average seconds watched, shares, subs = new subscribers;
-fb_pages = each Facebook page: views/plays, avg_sec watched, engage = reactions/shares, comments).
+fb_pages = each Facebook page: views/plays, avg_sec watched, engage = reactions/shares, comments;
+fb_still_watching_pct = % of Facebook viewers still watching just after the opening hook text, at 10 s, at half
+and at the end: this shows exactly where people leave. Every clip opens with a {hook}-second big hook text).
 Missing numbers mean the platform did not tell us yet (very new clips or no access) - do not treat them as 0.
 {rows}
 
@@ -323,7 +352,7 @@ def learn(state, rows):
     prompt = LEARN_PROMPT.format(
         rows=json.dumps(rows, ensure_ascii=False), queue=json.dumps(q, ensure_ascii=False) if q else "(none)",
         previous=json.dumps(prev.get("editor_rules", []), ensure_ascii=False) if prev else "(nothing yet)",
-        smin=CFG["short_min_seconds"], smax=CFG["short_max_seconds"])
+        smin=CFG["short_min_seconds"], smax=CFG["short_max_seconds"], hook=int(CFG.get("hook_seconds", 3)))
     client = genai.Client(api_key=os.environ["GEMINI_API_KEY"], http_options=types.HttpOptions(api_version="v1beta"))
     models = CFG.get("insight_models") or ["gemini-flash-latest", "gemini-2.5-flash", "gemini-flash-lite-latest"]
     for m in models:
