@@ -150,6 +150,7 @@ def final_review(c, src_local: Path, out: Path, rounds=2):
             return "⚠️ শেষ যাচাই করা যায়নি (Gemini ব্যস্ত বা সীমা শেষ)। দেখে Approve করুন।" + (
                 f"\n✂️ শেষ যাচাইয়ে আরও {extra_cuts}টি অসুন্দর অংশ কাটা হয়েছে" if extra_cuts else "")
         log(f"  final review: {r['verdict']} {r['interest_score']}/10, {len(r.get('cut') or [])} bits to cut")
+        seg["review"] = {"interest_score": r.get("interest_score"), "purpose_bn": r.get("purpose_bn", "")[:200]}
         if r["verdict"] == "drop" and not keep_anyway and r["interest_score"] <= 4:
             log("  dropped by the final review")
             return "drop"
@@ -542,8 +543,14 @@ def pick_for_slot(state, slot):
     if not q:
         return []
     want = "short" if slot.hour < 20 else "long"
-    pref = [x for x in q if x[1]["seg"]["kind"] == want]
-    return [(pref or q)[0]]
+    pref = [x for x in q if x[1]["seg"]["kind"] == want] or q
+    # the daily analytics lesson ranks the waiting clips: the one most likely to do well goes first,
+    # but nothing waits for ever: a clip approved more than 5 days ago goes before ranked ones
+    from insights import queue_rank
+    rank = queue_rank(state)
+    old = [x for x in pref if time.time() - x[1].get("approved_at", time.time()) > 5 * 86400]
+    pref = old or sorted(pref, key=lambda x: rank.get(x[0], len(rank)))
+    return [pref[0]]
 
 
 # ---------- publishing ----------
@@ -703,6 +710,13 @@ def weekly_report(drive, state):
     tg.send_message("\n".join(lines).translate(BN_DIGITS))
     state["report_week"] = week
     save(drive, state)
+
+
+def daily_insights(drive, state):
+    """Every day: read YouTube + Facebook numbers, learn what works, short Bangla report (replaces the
+    Friday-only weekly report)."""
+    import insights
+    insights.daily(drive, state, lambda text: tg.send_message(text[:4000]), save)
 
 
 # ---------- Drive cleanup ----------
@@ -942,7 +956,7 @@ def main():
     global STATE
     STATE = state
     if "--check" in sys.argv:
-        for job in (queue_reminder, weekly_report, cleanup_drive):
+        for job in (queue_reminder, daily_insights, cleanup_drive):
             try:
                 if tg.CHAT_ID:
                     job(drive, state)
@@ -983,6 +997,11 @@ def main():
         return
 
     import analyze
+    import insights
+    analyze.LEARNED = insights.editor_notes(state)
+    analyze.SHORT = insights.short_limits(state)
+    if analyze.LEARNED:
+        log(f"Using {len(state['learnings']['editor_rules'])} lessons from our analytics")
 
     def tick(last=[0.0]):
         if time.time() - last[0] < 15:

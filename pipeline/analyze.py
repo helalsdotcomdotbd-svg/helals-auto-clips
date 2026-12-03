@@ -175,6 +175,9 @@ STRICT HONESTY: everything 100% true to what is said in that part. Respectful рж
 
 
 DEAD = set()  # Gemini models that no longer exist
+# Lessons from our own YouTube/Facebook numbers (set by run.py from insights.py; empty = none yet)
+LEARNED = ""
+SHORT = None  # (min, max) Shorts seconds the numbers prefer, inside the config limits
 TICK = None  # set by run.py: handles Telegram button presses while Gemini is busy
 
 
@@ -221,7 +224,8 @@ def find_segments(video: Path, duration: float, request: str = ""):
     audio = extract_audio(video, video.with_suffix(".mp3"))
     pauses = silences(audio)
     client = genai.Client(api_key=os.environ["GEMINI_API_KEY"], http_options=types.HttpOptions(api_version="v1beta"))
-    limits = dict(short_min=CFG["short_min_seconds"], short_max=CFG["short_max_seconds"],
+    smin, smax = SHORT or (CFG["short_min_seconds"], CFG["short_max_seconds"])
+    limits = dict(short_min=smin, short_max=smax,
                   long_min=CFG["long_min_seconds"], long_max=CFG["long_max_seconds"])
     model = os.environ.get("GEMINI_MODEL") or CFG["gemini_model"]
     # Long classes are heard in ~20 minute pieces, so the whole class gets equal attention.
@@ -244,7 +248,7 @@ def find_segments(video: Path, duration: float, request: str = ""):
             prompt = REQUEST_PROMPT.format(request=request.replace('"', "'"), **limits)
         else:
             per = CFG["max_segments_per_video"] if len(starts) == 1 else 3
-            prompt = PROMPT.format(max_n=per, **limits)
+            prompt = PROMPT.format(max_n=per, **limits) + LEARNED
         if len(starts) > 1:
             prompt += (f"\nNOTE: this audio is piece {n} of {len(starts)} of a longer class. Give timestamps from "
                        f"the start of THIS audio piece. If nothing in this piece fits, return an empty list.")
@@ -768,7 +772,7 @@ def review_clip(clip: Path, seg):
     client = genai.Client(api_key=os.environ["GEMINI_API_KEY"], http_options=types.HttpOptions(api_version="v1beta"))
     info = json.dumps({k: seg.get(k) for k in ("kind", "language_spoken", "speaker", "what_is_said_bn",
                                                "overlay_title_bn", "is_testimonial")}, ensure_ascii=False)
-    prompt = REVIEW_PROMPT.format(hook=int(CFG.get("hook_seconds", 3)), info=info)
+    prompt = REVIEW_PROMPT.format(hook=int(CFG.get("hook_seconds", 3)), info=info) + LEARNED
     f = None
     try:
         f = client.files.upload(file=str(small))
