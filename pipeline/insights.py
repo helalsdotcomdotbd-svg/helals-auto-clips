@@ -12,6 +12,7 @@ The honesty rules always win over the lessons: data can change WHICH true moment
 it, never make us say something that was not said.
 
 python insights.py --probe   -> only print what access we have (used by the "Analytics check" workflow)
+python insights.py --dry     -> make today's report from the real numbers and only print it
 """
 import datetime as dt
 import html
@@ -533,6 +534,21 @@ def probe():
                     print(name, "failed:", str(e)[:200])
 
 
+def dry_run():
+    """Make today's report from the real numbers but only PRINT it (nothing saved, nothing sent)."""
+    global REPORT_HOUR_BD
+    from drive import Drive
+    _, state = Drive().read_state()
+    state.pop("insight_day", None)
+    REPORT_HOUR_BD = 0
+    daily(None, state, print, lambda d, s: None)
+    print("LEARNINGS:", json.dumps(state.get("learnings"), ensure_ascii=False, indent=1))
+    print("EDITOR NOTES:", editor_notes(state))
+    print("SHORT LIMITS:", short_limits(state))
+
+
 if __name__ == "__main__":
     if "--probe" in sys.argv:
         probe()
+    if "--dry" in sys.argv:
+        dry_run()

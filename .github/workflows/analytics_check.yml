@@ -17,6 +17,7 @@ jobs:
       GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
       FB_PAGE_ID: ${{ secrets.FB_PAGE_ID }}
       FB_PAGE_TOKEN: ${{ secrets.FB_PAGE_TOKEN }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -27,3 +28,6 @@ jobs:
       - name: What analytics can we read (read-only)
         working-directory: pipeline
         run: python insights.py --probe
+      - name: Today's report, printed only (nothing sent or saved)
+        working-directory: pipeline
+        run: python insights.py --dry
