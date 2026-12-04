@@ -503,8 +503,11 @@ def due_slot(state):
     import datetime as dt
     now = dt.datetime.now(BD)
     last = state.get("last_slot", "")
-    passed = [t for t in _slots(now) if t <= now]
-    if passed and passed[-1].strftime("%Y-%m-%d %H:%M") > last and now - passed[-1] < dt.timedelta(hours=2):
+    # GitHub's timer often starts runs late (sometimes an hour or more): a missed time is still posted
+    # as long as the next posting time has not come yet (so never two videos at once)
+    slots = _slots(now - dt.timedelta(days=1)) + _slots(now)
+    passed = [t for t in slots if t <= now]
+    if passed and passed[-1].strftime("%Y-%m-%d %H:%M") > last and now - passed[-1] < dt.timedelta(hours=10):
         return passed[-1]
     return None
 
