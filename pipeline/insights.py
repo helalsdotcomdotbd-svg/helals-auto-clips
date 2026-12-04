@@ -612,6 +612,8 @@ def dry_run():
     from drive import Drive
     drive = Drive()
     _, state = drive.read_state()
+    from run import use_drive_gemini_key
+    use_drive_gemini_key(drive)
     state.pop("insight_day", None)
     REPORT_HOUR_BD = 0
     daily(drive, state, print, lambda d, s: None)
