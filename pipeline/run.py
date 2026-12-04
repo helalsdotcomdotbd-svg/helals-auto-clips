@@ -938,6 +938,18 @@ def read_telegram(drive, state):
 _STATE_ID = None
 
 
+def use_drive_gemini_key(drive):
+    """A newer Gemini key can be dropped in Drive "HELAL Auto Clips/gemini_key.json" ({"GEMINI_API_KEY": ...},
+    written from the teacher's laptop), so a key can be replaced without touching the GitHub secrets."""
+    try:
+        _, k = drive.read_state("gemini_key.json")
+        if (k or {}).get("GEMINI_API_KEY"):
+            os.environ["GEMINI_API_KEY"] = k["GEMINI_API_KEY"].strip()
+            log("Using the Gemini key saved in Drive")
+    except Exception as e:
+        log(f"Drive Gemini key not readable: {e}")
+
+
 def save(drive, state):
     global _STATE_ID
     _STATE_ID = drive.write_state(_STATE_ID, state, WORK / "state.json")
@@ -948,6 +960,7 @@ def main():
     from drive import Drive
     drive = Drive()
     _STATE_ID, state = drive.read_state()
+    use_drive_gemini_key(drive)
     state.setdefault("clips", {})
     state.setdefault("tg_offset", 0)
     if not tg.CHAT_ID and state.get("chat_id"):
