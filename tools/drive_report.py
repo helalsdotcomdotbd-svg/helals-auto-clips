@@ -61,3 +61,8 @@ print("\nCLIPS BY STATUS:", dict(cnt))
 print("APPROVED QUEUE:", len(appr), "(short:", sum(c["seg"]["kind"] == "short" for c in appr),
       "long:", sum(c["seg"]["kind"] == "long" for c in appr), ") posts/day:", len(CFG.get("post_times_bd", [])))
 print("last_slot:", st.get("last_slot"))
+print("ERROR CLIPS:")
+for cid, c in sorted(st.get("clips", {}).items()):
+    if c["status"] == "error":
+        print(" ", cid, c.get("created"), c["seg"].get("kind"), "file" if c.get("file_id") else "NO-FILE",
+              "msg" if c.get("msg_id") else "NO-MSG", "links:", ",".join((c.get("links") or {}).keys()))
