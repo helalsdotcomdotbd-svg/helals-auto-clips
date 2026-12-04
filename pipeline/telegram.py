@@ -120,6 +120,10 @@ def send_photo(path: Path, caption: str = "", reply_to=None):
                      reply_to_message_id=reply_to)["message_id"]
 
 
+def delete_message(message_id):
+    return _call("deleteMessage", chat_id=chat_id(), message_id=message_id)
+
+
 def send_message(text, markup=None, reply_to=None):
     return _call("sendMessage", chat_id=chat_id(), text=text[:4000], parse_mode="HTML",
                  reply_markup=markup, reply_to_message_id=reply_to,

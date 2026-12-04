@@ -864,13 +864,17 @@ def cleanup_drive(drive, state):
 
 
 # ---------- reading Telegram ----------
+KEY_RE = __import__("re").compile(r"^(AIza[\w-]{30,}|AQ\.[\w.-]{30,})$")
+
+
 def read_telegram(drive, state):
     updates = tg.get_updates(state.get("tg_offset", 0))
     for u in updates:
         state["tg_offset"] = u["update_id"] + 1
         m = u.get("message") or {}
+        shown = "(key)" if KEY_RE.match((m.get("text") or "").strip()) else (m.get("text") or "")[:12]
         log(f"Update {u['update_id']}: {[k for k in u if k != 'update_id']} chat={m.get('chat', {}).get('type')} "
-            f"text={(m.get('text') or '')[:12]!r}")
+            f"text={shown!r}")
         if not tg.CHAT_ID and m.get("chat", {}).get("type") == "private":
             # first person to write to the bot in private becomes the owner; nobody else is ever accepted
             tg.CHAT_ID = state["chat_id"] = str(m["chat"]["id"])
@@ -881,6 +885,13 @@ def read_telegram(drive, state):
         allowed = str(tg.CHAT_ID)
         cb = u.get("callback_query")
         msg = u.get("message")
+        if msg and str(msg.get("chat", {}).get("id")) == allowed and KEY_RE.match((msg.get("text") or "").strip()):
+            try:
+                tg.delete_message(msg["message_id"])  # a key must not stay in the chat
+            except Exception as e:
+                log(f"could not delete the key message: {e}")
+            tg.send_message("🔑 চাবি টেলিগ্রামে পাঠাবেন না, মেসেজটা মুছে দিয়েছি। চাবি বসাতে Claude-কে বলুন।")
+            continue
         if cb:
             if str(cb["message"]["chat"]["id"]) != allowed:
                 continue
@@ -989,6 +1000,7 @@ def use_drive_gemini_key(drive):
         keys += [x.strip() for x in k.get("BACKUP_KEYS", []) if isinstance(x, str) and x.strip()]
     except Exception as e:
         log(f"Drive Gemini key not readable: {e}")
+    keys += [x.strip() for x in os.environ.get("GEMINI_BACKUP_KEY", "").split(",") if x.strip()]
     if os.environ.get("GEMINI_SECRET_KEY") or os.environ.get("GEMINI_API_KEY"):
         keys.append((os.environ.get("GEMINI_SECRET_KEY") or os.environ["GEMINI_API_KEY"]).strip())
     os.environ.setdefault("GEMINI_SECRET_KEY", os.environ.get("GEMINI_API_KEY", ""))
