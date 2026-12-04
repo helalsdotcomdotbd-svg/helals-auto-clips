@@ -51,3 +51,13 @@ for f in sorted(mine, key=lambda f: -int(f.get("size", 0)))[:25]:
     print(f"  {int(f.get('size', 0)) / MB:8.0f} MB  {f['createdTime'][:10]}  {names.get((f.get('parents') or [''])[0], '?')} / {f['name']}")
 tr = all_files("trashed = true and 'me' in owners")
 print(f"\nTRASH: {len(tr)} files, {sum(int(f.get('size', 0)) for f in tr) / MB:.0f} MB")
+
+# posting queue
+_, st = d.read_state()
+from collections import Counter
+cnt = Counter(c["status"] for c in st.get("clips", {}).values())
+appr = [c for c in st.get("clips", {}).values() if c["status"] == "approved"]
+print("\nCLIPS BY STATUS:", dict(cnt))
+print("APPROVED QUEUE:", len(appr), "(short:", sum(c["seg"]["kind"] == "short" for c in appr),
+      "long:", sum(c["seg"]["kind"] == "long" for c in appr), ") posts/day:", len(CFG.get("post_times_bd", [])))
+print("last_slot:", st.get("last_slot"))
