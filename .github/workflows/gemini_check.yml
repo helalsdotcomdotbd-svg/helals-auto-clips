@@ -1,0 +1,36 @@
+name: Gemini key check
+
+on:
+  workflow_dispatch:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GEMINI_BACKUP_KEY: ${{ secrets.GEMINI_BACKUP_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -q -r requirements.txt
+      - name: Does the backup key work?
+        working-directory: pipeline
+        run: |
+          python - <<'PY'
+          import json, os
+          from google import genai
+          from google.genai import types
+          cfg = json.load(open("config.json"))
+          k = os.environ.get("GEMINI_BACKUP_KEY", "").strip()
+          print("backup key present:", bool(k))
+          c = genai.Client(api_key=k, http_options=types.HttpOptions(api_version="v1beta"))
+          for m in [cfg["gemini_model"]] + cfg.get("gemini_fallback_models", []):
+              try:
+                  r = c.models.generate_content(model=m, contents="Reply with the single word OK.")
+                  print(m, "->", (r.text or "").strip()[:20])
+              except Exception as e:
+                  print(m, "-> ERROR", str(e)[:150])
+          PY
