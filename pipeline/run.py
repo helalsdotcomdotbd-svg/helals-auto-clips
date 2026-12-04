@@ -972,16 +972,99 @@ def read_telegram(drive, state):
 _STATE_ID = None
 
 
+GEMINI_KEYS = []  # every Gemini key we know, best first (Drive key, Drive backups, GitHub secret)
+
+
 def use_drive_gemini_key(drive):
-    """A newer Gemini key can be dropped in Drive "HELAL Auto Clips/gemini_key.json" ({"GEMINI_API_KEY": ...},
-    written from the teacher's laptop), so a key can be replaced without touching the GitHub secrets."""
+    """A newer Gemini key can be dropped in Drive "HELAL Auto Clips/gemini_key.json" ({"GEMINI_API_KEY": ...,
+    optional "BACKUP_KEYS": [...]}, written from the teacher's laptop), so a key can be replaced without touching
+    the GitHub secrets. All known keys are remembered so a broken key can be swapped for a working one."""
+    keys = []
     try:
         _, k = drive.read_state("gemini_key.json")
-        if (k or {}).get("GEMINI_API_KEY"):
-            os.environ["GEMINI_API_KEY"] = k["GEMINI_API_KEY"].strip()
+        k = k or {}
+        if k.get("GEMINI_API_KEY"):
+            keys.append(k["GEMINI_API_KEY"].strip())
             log("Using the Gemini key saved in Drive")
+        keys += [x.strip() for x in k.get("BACKUP_KEYS", []) if isinstance(x, str) and x.strip()]
     except Exception as e:
         log(f"Drive Gemini key not readable: {e}")
+    if os.environ.get("GEMINI_SECRET_KEY") or os.environ.get("GEMINI_API_KEY"):
+        keys.append((os.environ.get("GEMINI_SECRET_KEY") or os.environ["GEMINI_API_KEY"]).strip())
+    os.environ.setdefault("GEMINI_SECRET_KEY", os.environ.get("GEMINI_API_KEY", ""))
+    GEMINI_KEYS[:] = list(dict.fromkeys(x for x in keys if x))
+    if GEMINI_KEYS:
+        os.environ["GEMINI_API_KEY"] = GEMINI_KEYS[0]
+
+
+def _gemini_problem(err):
+    """'quota' = free daily limit or busy (fixes itself), 'broken' = the key itself no longer works."""
+    e = str(err)
+    if any(x in e for x in ("RESOURCE_EXHAUSTED", "UNAVAILABLE", "503", "429", "DEADLINE", "timed out")):
+        if "prepayment" in e.lower() or "billing" in e.lower() or "credit" in e.lower():
+            return "broken"
+        return "quota"
+    return "broken"
+
+
+def gemini_health(drive, state, every_h=6, force=False):
+    """Every few hours (and before clip work): is Gemini working? Tries each known key with each model.
+    Uses the first working key. If none works because of the key itself (billing, blocked, wrong key),
+    the teacher gets a Telegram message right away, so clip making never stops silently."""
+    if not force and time.time() - state.get("gemini_check_at", 0) < every_h * 3600:
+        return True
+    from google import genai
+    from google.genai import types
+    import analyze
+    models = [x for x in dict.fromkeys([CFG["gemini_model"]] + CFG.get("gemini_fallback_models", []))
+              if x not in analyze.DEAD]
+    results = []
+    for i, key in enumerate(GEMINI_KEYS):
+        client = genai.Client(api_key=key, http_options=types.HttpOptions(api_version="v1beta", timeout=60000))
+        kind = "broken"
+        for m in models:
+            try:
+                client.models.generate_content(model=m, contents="Reply with the single word OK.")
+                kind = "ok"
+                break
+            except Exception as e:
+                k = _gemini_problem(e)
+                log(f"Gemini check: key {i + 1}, {m}: {str(e)[:120]}")
+                if "NOT_FOUND" in str(e)[:80]:
+                    continue
+                if k == "quota":
+                    kind = "quota"
+                elif kind != "quota":
+                    kind = "broken"
+                    break  # the key itself is the problem: other models will not help
+        results.append(kind)
+        if kind == "ok":
+            break
+    state["gemini_check_at"] = time.time()
+    good = [i for i, k in enumerate(results) if k == "ok"] or [i for i, k in enumerate(results) if k == "quota"]
+    if good:
+        i = good[0]
+        os.environ["GEMINI_API_KEY"] = GEMINI_KEYS[i]
+        if i > 0 and results[0] == "broken":
+            alert("gemini_backup", "Gemini-র মূল চাবিটা (API key) আর কাজ করছে না, তাই অতিরিক্ত চাবি দিয়ে কাজ চলছে। "
+                                   "কাজ থামেনি। সময় পেলে Claude-কে বলুন, নতুন একটা ফ্রি চাবি বানিয়ে দেবে।", 24)
+        log(f"Gemini check: OK (key {i + 1}{', free limit for now' if results[i] == 'quota' else ''})")
+        STATE.get("alerts", {}).pop("gemini_broken", None)
+        return True
+    alert("gemini_broken", "Gemini কাজ করছে না, তাই নতুন ক্লাস থেকে ভিডিও বানানো এখন থেমে আছে। "
+                           "(চাবি বা Google-এর বিলিং-এ সমস্যা)। আগে থেকে Approve করা ভিডিওগুলো নিয়মমতো পোস্ট হতে থাকবে। "
+                           "Claude-কে বলুন, নতুন একটা ফ্রি চাবি বানিয়ে দেবে।", 6)
+    log("Gemini check: no working key")
+    return False
+
+
+def posting_watchdog(state):
+    """If a posting time passed long ago and nothing was posted although videos are waiting, say so."""
+    import datetime as dt
+    slot = due_slot(state)
+    if slot and queue(state) and dt.datetime.now(BD) - slot > dt.timedelta(minutes=90):
+        alert("late_post", f"{bn_time(slot)}-এর ভিডিও এখনো পোস্ট হয়নি (GitHub দেরি করছে)। "
+                           "সুযোগ পেলেই নিজে থেকে পোস্ট হবে। বারবার এই মেসেজ এলে Claude-কে জানান।", 12)
 
 
 def save(drive, state):
@@ -1003,7 +1086,8 @@ def main():
     global STATE
     STATE = state
     if "--check" in sys.argv:
-        for job in (queue_reminder, daily_insights, cleanup_drive):
+        for job in (queue_reminder, daily_insights, cleanup_drive, gemini_health,
+                    lambda d, s: posting_watchdog(s)):
             try:
                 if tg.CHAT_ID:
                     job(drive, state)
@@ -1071,10 +1155,17 @@ def main():
     redo_edits(drive, state)
     do_requests(drive, state)
     resend_unsent(drive, state)
-    make_new(drive, state)
+    try:  # pick a working Gemini key before any listening work (posting above never needs Gemini)
+        gemini_ok = gemini_health(drive, state, every_h=1)
+    except Exception as e:
+        log(f"Gemini check failed: {e}")
+        gemini_ok = True
+    if gemini_ok:
+        make_new(drive, state)
     make_edit_copies(drive, state)
-    testimonial_backfill(drive, state)
-    do_requests(drive, state)
+    if gemini_ok:
+        testimonial_backfill(drive, state)
+        do_requests(drive, state)
     # anything pressed during the long work above
     read_telegram(drive, state)
     publish_approved(drive, state)
