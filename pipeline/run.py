@@ -723,6 +723,37 @@ def daily_insights(drive, state):
 
 
 # ---------- Drive cleanup ----------
+def unsent(state):
+    return [(cid, c) for cid, c in sorted(state["clips"].items())
+            if c["status"] == ERROR and c.get("file_id") and not c.get("msg_id") and not c.get("links")]
+
+
+def resend_unsent(drive, state, max_n=6):
+    """Clips that were made but never reached Telegram (e.g. a too-long caption, a network error):
+    send them for approval now, a few per run."""
+    for cid, c in unsent(state)[:max_n]:
+        local = None
+        try:
+            local = drive.download(c["file_id"], WORK / f"resend_{cid}.mp4")
+            prev = telegram_copy(local, c["seg"]["kind"])
+            dur, w, h = probe(prev)
+            c["msg_id"] = tg.send_video(prev, caption(c, "🔁 আগে টেলিগ্রামে পাঠানো যায়নি, এখন পাঠানো হলো"),
+                                        tg.buttons(cid), width=w, height=h, duration=int(dur))
+            c["status"] = PENDING
+            if prev != local:
+                prev.unlink(missing_ok=True)
+            log(f"resent {cid} for approval")
+        except Exception as e:
+            log(f"resend {cid} failed: {e}")
+            c["resend_tries"] = c.get("resend_tries", 0) + 1
+            if c["resend_tries"] >= 3:
+                c["msg_id"] = -1  # give up on this one
+        finally:
+            if local:
+                local.unlink(missing_ok=True)
+        save(drive, state)
+
+
 def edit_copy_backlog(state):
     """Classes older than keep_class_days that are only kept because waiting clips have no edit copy."""
     days = CFG.get("keep_class_days", 4)
@@ -1006,6 +1037,7 @@ def main():
                     or any(c.get("source_id") not in state.get("sources", {}) for c in state["clips"].values())
                     or any(n not in state.get("reprocessed", []) for n in CFG.get("reprocess", []))
                     or bool(edit_copy_backlog(state))
+                    or bool(unsent(state))
                     or (due_slot(state) and queue(state)))
         print(f"work={'true' if busy else 'false'}")
         with open(os.environ.get("GITHUB_OUTPUT", os.devnull), "a") as f:
@@ -1038,6 +1070,7 @@ def main():
     publish_approved(drive, state)
     redo_edits(drive, state)
     do_requests(drive, state)
+    resend_unsent(drive, state)
     make_new(drive, state)
     make_edit_copies(drive, state)
     testimonial_backfill(drive, state)
