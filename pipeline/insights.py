@@ -486,7 +486,7 @@ def access_note(state):
 
 
 def daily(drive, state, send, save):
-    """Once a day after 10 AM BD: read the numbers, learn, report on Telegram."""
+    """Once a day after 10 AM BD: read the numbers and learn (silently). Friday: a 3-line note on Telegram."""
     now = dt.datetime.now(BD)
     today = now.strftime("%Y-%m-%d")
     if now.hour < REPORT_HOUR_BD or state.get("insight_day") == today:
@@ -514,55 +514,38 @@ def daily(drive, state, send, save):
         L["new_rules"] = [r for r in L["editor_rules"] if r not in (old.get("editor_rules") or [])]
         state["learnings"] = L
 
-    lines = [f"📊 <b>প্রতিদিনের রিপোর্ট</b> ({_bn(now.strftime('%d/%m'))})"]
-    if prev:
-        lines.append(f"👀 গত এক দিনে নতুন দেখা: YouTube {_bn(max(0, yt_now - prev.get('yt', 0)))} বার · "
-                     f"Facebook {_bn(max(0, fb_now - prev.get('fb', 0)))} বার")
-    yt_ok = any(stats.get(cid, {}).get("yt") for cid in posted)
-    lines.append(f"📈 গত {_bn(TRACK_DAYS)} দিনের {_bn(len(posted))}টি ভিডিও মোট দেখা: "
-                 f"YouTube {_bn(yt_now) if yt_ok else '(হিসাব এখনো পাচ্ছি না)'} · Facebook {_bn(fb_now)}")
-    # where people leave (Facebook watch curves), for Shorts and long videos
-    hook_key = "after_hook_%ds" % (float(CFG.get("hook_seconds", 3)) + 2)
-    for kind, word in (("short", "শর্ট"), ("long", "বড়")):
-        ks = [r["fb_still_watching_pct"] for r in rows if r["kind"] == kind and r.get("fb_still_watching_pct")]
-        if len(ks) >= 2:
-            a = round(sum(k[hook_key] for k in ks) / len(ks))
-            e = round(sum(k["at_end"] for k in ks) / len(ks))
-            lines.append(f"📉 {word} ভিডিওতে শুরুর বড় লেখা শেষ হওয়ার পর ({_bn(int(float(CFG.get('hook_seconds', 3)) + 2))} সেকেন্ডে) "
-                         f"থাকে {_bn(a)}% দর্শক, শেষ পর্যন্ত দেখে {_bn(e)}%")
-    # best and weakest among clips at least a day old
-    ripe = [(cid, c) for cid, c in posted.items() if time.time() - c.get("posted_at", 0) > 86400]
-    if len(ripe) >= 2:
-        byid = {r["id"]: r for r in rows}
-
-        def score(x):
-            return per_day(byid[x[0]])
-        ripe.sort(key=score, reverse=True)
-        for icon, word, (cid, c) in (("🏆", "সবচেয়ে ভালো", ripe[0]), ("🔻", "সবচেয়ে দুর্বল", ripe[-1])):
-            s = stats.get(cid, {})
-            extra = f" · গড়ে {_bn(int(s['yt']['avg_pct']))}% দেখেছে" if s.get("yt", {}).get("avg_pct") else ""
-            lines.append(f"{icon} {word}: {_short_title(c)} (দিনে গড়ে {_bn(round(score((cid, c))))} বার দেখা{extra})")
-    L = state.get("learnings") or {}
-    if L and L.get("at", 0) > time.time() - 2 * 86400:
-        if L.get("report_bn"):
-            lines.append("\n🔍 <b>যা দেখলাম</b>")
-            lines += [f"• {html.escape(x)}" for x in L["report_bn"][:5]]
-        if L.get("weakness_bn"):
-            lines.append("\n⚠️ <b>আমাদের ঘাটতি</b>")
-            lines += [f"• {html.escape(x)}" for x in L["weakness_bn"][:2]]
-        if L.get("changes_bn") and L.get("new_rules"):
-            lines.append("\n🔧 <b>আমি যা বদলাচ্ছি</b>")
-            lines += [f"• {html.escape(x)}" for x in L["changes_bn"][:3]]
-        if L.get("teacher_tips_bn"):
-            lines.append("\n💡 <b>ক্লাসে আপনি যা করলে আরও ভালো হবে</b>")
-            lines += [f"• {html.escape(x)}" for x in L["teacher_tips_bn"][:2]]
-        if L.get("confidence") == "low":
-            lines.append("\n<i>(এখনো ভিডিও আর হিসাব কম, তাই এগুলো প্রাথমিক ধারণা। দিন দিন আরও নিশ্চিত হবে।)</i>")
+    # The teacher's rule (2026-12-04): no daily report. Learning runs silently every day; Telegram gets only
+    # a 3-line weekly note (Friday), plus a message when the teacher must do something.
+    week = now.strftime("%G-W%V")
+    if (now.weekday() == 4 or FORCE_WEEKLY) and state.get("insight_week") != week:
+        send(weekly_note(state, posted, rows))
+        state["insight_week"] = week
     note = access_note(state)
-    if note:
-        lines.append("\n" + note)
-    send("\n".join(lines))
+    if note and time.time() - state.get("access_note_at", 0) > 7 * 86400:
+        send(note)
+        state["access_note_at"] = time.time()
     save(drive, state)
+
+
+FORCE_WEEKLY = False
+
+
+def weekly_note(state, posted, rows):
+    """At most 3 short lines: views this week, the best video, what the system changed."""
+    week_ago = time.time() - 7 * 86400
+    stats = state.get("stats", {})
+    this_week = [cid for cid, c in posted.items() if c.get("posted_at", 0) >= week_ago]
+    yt = sum(stats.get(cid, {}).get("yt", {}).get("views", 0) for cid in this_week)
+    fb = sum(f.get("views", 0) for cid in this_week for f in stats.get(cid, {}).get("fb", []))
+    lines = [f"📊 এই সপ্তাহের {_bn(len(this_week))}টি ভিডিও: YouTube-এ {_bn(yt)} বার, Facebook-এ {_bn(fb)} বার দেখা হয়েছে"]
+    cand = [r for r in rows if r["id"] in this_week and r["age_days"] >= 1] or [r for r in rows if r["age_days"] >= 1]
+    if cand:
+        best = max(cand, key=per_day)
+        lines.append(f"🏆 সেরা: {_short_title(posted[best['id']], 60)}")
+    L = state.get("learnings") or {}
+    change = (L.get("changes_bn") or [""])[0] if L.get("at", 0) > week_ago else ""
+    lines.append(f"🔧 বদলেছি: {html.escape(change)}" if change else "🔧 এই সপ্তাহে বড় কোনো বদল দরকার হয়নি")
+    return "\n".join(lines)
 
 
 # ---------- probe ----------
@@ -608,14 +591,16 @@ def probe():
 
 def dry_run():
     """Make today's report from the real numbers but only PRINT it (nothing saved, nothing sent)."""
-    global REPORT_HOUR_BD
+    global REPORT_HOUR_BD, FORCE_WEEKLY
     from drive import Drive
     drive = Drive()
     _, state = drive.read_state()
     from run import use_drive_gemini_key
     use_drive_gemini_key(drive)
     state.pop("insight_day", None)
+    state.pop("insight_week", None)
     REPORT_HOUR_BD = 0
+    FORCE_WEEKLY = True
     daily(drive, state, print, lambda d, s: None)
     print("LEARNINGS:", json.dumps(state.get("learnings"), ensure_ascii=False, indent=1))
     print("EDITOR NOTES:", editor_notes(state))
