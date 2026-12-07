@@ -1128,7 +1128,9 @@ def _gemini_problem(err):
     """'quota' = free daily limit or busy (fixes itself), 'broken' = the key itself no longer works."""
     e = str(err)
     if any(x in e for x in ("RESOURCE_EXHAUSTED", "UNAVAILABLE", "503", "429", "DEADLINE", "timed out")):
-        if "prepayment" in e.lower() or "billing" in e.lower() or "credit" in e.lower():
+        # 2026-12-07: the free daily limit message (429) also says "check your plan and billing details": that
+        # is NOT a broken key. Only used-up prepaid credit (402) is.
+        if "prepayment" in e.lower() or "credits are depleted" in e.lower():
             return "broken"
         return "quota"
     return "broken"
