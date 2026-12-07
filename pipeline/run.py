@@ -626,6 +626,7 @@ def bn_time(t):
 
 def held(cid):
     """A clip the teacher wants out only at a set time (config hold_until, Bangladesh time 'YYYY-MM-DD HH:MM')."""
+    import datetime as dt
     until = CFG.get("hold_until", {}).get(cid)
     if not until:
         return False
