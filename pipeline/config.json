@@ -107,5 +107,8 @@
   "quote_cards": true,
   "quote_time_bd": "12:30",
   "thumbnail_ab_test": true,
-  "repost_top_videos": true
+  "repost_top_videos": true,
+  "hold_until": {
+    "r2612071710": "2026-12-08 19:00"
+  }
 }
