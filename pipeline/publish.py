@@ -131,3 +131,176 @@ def facebook_views(page, video_id):
         return int(data[0]["values"][0]["value"]) if data else None
     except Exception:
         return None
+
+
+# ---------- Instagram (Reels through the Facebook Page it is linked to) ----------
+def instagram_accounts(state):
+    """{page_id: instagram_business_account_id} for our pages that have an Instagram professional account linked.
+    Asked again once a day (so linking Instagram later starts working by itself)."""
+    import time
+    cache = state.setdefault("ig_accounts", {})
+    if time.time() - cache.get("_at", 0) < 86400:
+        return {k: v for k, v in cache.items() if not k.startswith("_") and v}
+    found = {}
+    for page in page_ids():
+        try:
+            tok = page_token(state, page)
+            r = requests.get(f"{FB_API}/{page}", params={"fields": "instagram_business_account",
+                                                          "access_token": tok}, timeout=60)
+            ig = (r.json().get("instagram_business_account") or {}).get("id")
+            cache[page] = ig or ""
+            if ig:
+                found[page] = ig
+            elif not r.ok:
+                cache["_error"] = r.text[:300]
+        except Exception as e:
+            cache["_error"] = str(e)[:300]
+    cache["_at"] = time.time()
+    return found
+
+
+LAST_IG = {"id": ""}
+
+
+def instagram_numbers(media_id, page):
+    """Views, reach, likes, comments, shares, saves and average watch time of one Instagram Reel (best effort)."""
+    token = page_token(FB_STATE, page)
+    out = {}
+    for metrics in ("views,reach,likes,comments,shares,saved,ig_reels_avg_watch_time", "reach,likes,comments,shares,saved"):
+        r = requests.get(f"{FB_API}/{media_id}/insights", params={"metric": metrics, "access_token": token}, timeout=60)
+        if r.ok:
+            for d in r.json().get("data", []):
+                v = (d.get("values") or [{}])[0].get("value", d.get("total_value", {}).get("value"))
+                if isinstance(v, (int, float)):
+                    out[d["name"]] = v
+            break
+    if "ig_reels_avg_watch_time" in out:
+        out["avg_sec"] = round(out.pop("ig_reels_avg_watch_time") / 1000, 1)
+    return out
+
+
+def instagram(video: Path, kind: str, title: str, description: str, tags=None, page: str = "", ig: str = ""):
+    """Post a Reel (vertical video). Resumable upload of the local file, then publish when Instagram is ready."""
+    import time
+    token = page_token(FB_STATE, page)
+    caption = (title + "\n\n" + description)[:2150]
+    r = requests.post(f"{FB_API}/{ig}/media", data={"media_type": "REELS", "upload_type": "resumable",
+                                                    "caption": caption, "share_to_feed": "true",
+                                                    "access_token": token}, timeout=60)
+    r.raise_for_status()
+    cont = r.json()["id"]
+    with open(video, "rb") as f:
+        r = requests.post(f"https://rupload.facebook.com/ig-api-upload/v21.0/{cont}",
+                          headers={"Authorization": f"OAuth {token}", "offset": "0",
+                                   "file_size": str(video.stat().st_size)}, data=f, timeout=1800)
+    r.raise_for_status()
+    for _ in range(90):  # Instagram processes the video (usually under 2 minutes)
+        st = requests.get(f"{FB_API}/{cont}", params={"fields": "status_code,status", "access_token": token},
+                          timeout=60).json()
+        if st.get("status_code") == "FINISHED":
+            break
+        if st.get("status_code") in ("ERROR", "EXPIRED"):
+            raise RuntimeError(f"Instagram could not process the video: {st.get('status')}")
+        time.sleep(10)
+    r = requests.post(f"{FB_API}/{ig}/media_publish", data={"creation_id": cont, "access_token": token}, timeout=120)
+    r.raise_for_status()
+    mid = r.json()["id"]
+    LAST_IG["id"] = mid
+    try:
+        link = requests.get(f"{FB_API}/{mid}", params={"fields": "permalink", "access_token": token},
+                            timeout=60).json().get("permalink")
+    except Exception:
+        link = None
+    return link or f"instagram:{mid}"
+
+
+def instagram_photo(image_url: str, caption: str, page: str, ig: str):
+    token = page_token(FB_STATE, page)
+    r = requests.post(f"{FB_API}/{ig}/media", data={"image_url": image_url, "caption": caption[:2150],
+                                                    "access_token": token}, timeout=120)
+    r.raise_for_status()
+    r = requests.post(f"{FB_API}/{ig}/media_publish", data={"creation_id": r.json()["id"], "access_token": token},
+                      timeout=120)
+    r.raise_for_status()
+    return r.json()["id"]
+
+
+# ---------- Facebook photo posts (quote cards) ----------
+def facebook_photo(image: Path, message: str, page: str, publish_at: int = 0):
+    """Returns (post_id, image_url) - the URL is used to post the same picture on Instagram."""
+    token = page_token(FB_STATE, page)
+    with open(image, "rb") as f:
+        r = requests.post(f"{FB_API}/{page}/photos", files={"source": (image.name, f, "image/jpeg")},
+                          data={"message": message, "access_token": token,
+                                **({"published": "false", "scheduled_publish_time": publish_at} if publish_at else {})},
+                          timeout=300)
+    r.raise_for_status()
+    pid = r.json()["id"]
+    url = ""
+    try:
+        imgs = requests.get(f"{FB_API}/{pid}", params={"fields": "images", "access_token": token},
+                            timeout=60).json().get("images") or []
+        url = imgs[0]["source"] if imgs else ""
+    except Exception:
+        pass
+    return pid, url
+
+
+# ---------- TikTok (Content Posting API; needs the teacher's TikTok login saved in Drive) ----------
+TT_API = "https://open.tiktokapis.com/v2"
+TIKTOK = {}  # {"client_key", "client_secret", "refresh_token", ...} read from Drive tiktok_login.json by run.py
+
+
+def tiktok_token():
+    r = requests.post(f"{TT_API}/oauth/token/", data={
+        "client_key": TIKTOK["client_key"], "client_secret": TIKTOK["client_secret"],
+        "grant_type": "refresh_token", "refresh_token": TIKTOK["refresh_token"]},
+        headers={"Content-Type": "application/x-www-form-urlencoded"}, timeout=60)
+    r.raise_for_status()
+    d = r.json()
+    if d.get("refresh_token"):
+        TIKTOK["refresh_token"] = d["refresh_token"]
+        TIKTOK["_changed"] = True
+    return d["access_token"]
+
+
+def tiktok(video: Path, kind: str, title: str, description: str, tags=None):
+    """mode "direct" (needs TikTok's app audit for public posts; before that TikTok keeps them private) or
+    "inbox" (the video waits in the TikTok app's inbox; the teacher taps Post)."""
+    tok = tiktok_token()
+    h = {"Authorization": f"Bearer {tok}", "Content-Type": "application/json; charset=UTF-8"}
+    size = video.stat().st_size
+    if size <= 64 * 1024 * 1024:
+        chunk, count = size, 1
+    else:
+        chunk = 10 * 1024 * 1024
+        count = size // chunk
+    src = {"source": "FILE_UPLOAD", "video_size": size, "chunk_size": chunk, "total_chunk_count": count}
+    mode = CFG.get("tiktok_mode", "inbox")
+    if mode == "direct":
+        info = requests.post(f"{TT_API}/post/publish/creator_info/query/", headers=h, timeout=60).json()
+        levels = (info.get("data") or {}).get("privacy_level_options") or ["SELF_ONLY"]
+        privacy = "PUBLIC_TO_EVERYONE" if "PUBLIC_TO_EVERYONE" in levels else levels[0]
+        body = {"post_info": {"title": (title + "\n" + description)[:2100], "privacy_level": privacy,
+                              "disable_comment": False, "disable_duet": False, "disable_stitch": False},
+                "source_info": src}
+        url = f"{TT_API}/post/publish/video/init/"
+    else:
+        body = {"source_info": src}
+        url = f"{TT_API}/post/publish/inbox/video/init/"
+    r = requests.post(url, headers=h, json=body, timeout=60)
+    d = r.json()
+    if (d.get("error") or {}).get("code", "ok") != "ok":
+        raise RuntimeError(f"TikTok: {d['error'].get('code')} {d['error'].get('message', '')[:200]}")
+    up, pid = d["data"]["upload_url"], d["data"]["publish_id"]
+    with open(video, "rb") as f:
+        for n in range(count):
+            start = n * chunk
+            end = size - 1 if n == count - 1 else start + chunk - 1
+            f.seek(start)
+            data = f.read(end - start + 1)
+            r = requests.put(up, data=data, timeout=900, headers={
+                "Content-Type": "video/mp4", "Content-Length": str(len(data)),
+                "Content-Range": f"bytes {start}-{end}/{size}"})
+            r.raise_for_status()
+    return f"tiktok:{pid}" + (" (TikTok অ্যাপের ইনবক্সে, Post চাপুন)" if mode != "direct" else "")

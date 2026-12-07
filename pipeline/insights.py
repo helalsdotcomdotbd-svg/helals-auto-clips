@@ -244,7 +244,14 @@ def collect(state, drive=None):
                 problems.append(f"facebook: {str(e)[:150]}")
         if fb:
             s["fb"] = fb
-        total = s.get("yt", {}).get("views", 0) + sum(f.get("views", 0) for f in s.get("fb", []))
+        for name, (mid, page) in (c.get("ig_media") or {}).items():
+            try:
+                n = pub.instagram_numbers(mid, page)
+                if n:
+                    s["ig"] = n
+            except Exception as e:
+                problems.append(f"instagram: {str(e)[:150]}")
+        total = total_views(s)
         hist = s.setdefault("hist", [])
         hist.append([round((now - c.get("posted_at", now)) / 3600), total])
         del hist[:-30]
@@ -255,7 +262,8 @@ def collect(state, drive=None):
 
 
 def total_views(s):
-    return s.get("yt", {}).get("views", 0) + sum(f.get("views", 0) for f in s.get("fb", []))
+    return (s.get("yt", {}).get("views", 0) + sum(f.get("views", 0) for f in s.get("fb", []))
+            + int(s.get("ig", {}).get("views", 0) or 0))
 
 
 def views_at(s, hours):
@@ -284,6 +292,10 @@ def table(state, posted):
             "cuts": len(seg.get("cuts") or []), "our_score": seg.get("quality_score"),
             "review_interest": (seg.get("review") or {}).get("interest_score"),
             "requested_by_teacher": bool(c.get("requested")),
+            "teacher_own_video": bool(seg.get("talking")), "highlight_of_own_video": bool(seg.get("highlight")),
+            "topic": seg.get("topic_bn") or None, "islamic_with_nasheed": bool(seg.get("is_islamic")) or None,
+            "repost_with_new_hook": bool(c.get("repost_of")), "urgent": bool(c.get("urgent")) or None,
+            "platforms": sorted(c.get("links", {}).keys()), "instagram": s.get("ig") or None,
             "yt": s.get("yt", {}), "fb_pages": [{k: v for k, v in f.items() if k != "curve"} for f in fb],
             "fb_avg_watch_pct": round(100 * sum(fb_avg) / len(fb_avg) / length, 1) if fb_avg and length else None,
             "fb_still_watching_pct": keep_points(fb, length),
@@ -340,6 +352,10 @@ spoken-English school. Our clips are REAL class recordings (social proof): stude
 online class, teacher corrections, and student praise. Audience: Bangladeshi expatriates (প্রবাসী) on mobile,
 YouTube + 2 Facebook pages. Goal: people watch, trust the centre, and message WhatsApp to join the free class.
 
+There are also the TEACHER'S OWN VIDEOS (teacher_own_video true): the founder speaking to his iPhone camera
+(announcements, tips, Islamic topics), edited with a hook from his own words, captions and cards. Judge them as
+their own group too. Videos also go to Instagram Reels (instagram numbers) and TikTok when connected.
+
 Here are ALL clips we posted recently with their numbers (yt = YouTube: views, likes, comments, avg_pct =
 average % of the video watched, avg_sec = average seconds watched, shares, subs = new subscribers;
 fb_pages = each Facebook page: views/plays, avg_sec watched, engage = reactions/shares, comments;
@@ -354,6 +370,9 @@ quote them in simple words):
 
 What we learned before (keep a lesson unless the new numbers clearly contradict it):
 {previous}
+
+Thumbnail A/B tests on YouTube (two thumbnail texts on the same video, views per hour while each was shown):
+{ab}
 
 Clips approved and waiting to be posted (choose the order):
 {queue}
@@ -376,6 +395,10 @@ Return JSON:
   each based on these numbers (e.g. "Shorts that start with the student already speaking English keep viewers
   longer than ones that start with the teacher talking: start shorts on the student's first English sentence.").
   They must never ask for anything untrue: titles and hooks always stay 100% true to what is said.
+- talk_rules: up to 6 short concrete English rules only for editing the TEACHER'S OWN videos (hook wording, how
+  much to cut, captions, cards, length, titles, topics that work), based on these numbers; [] if no data yet.
+- post_times_bd: the best 3 posting times (Bangladesh time "HH:MM") for this audience if the numbers clearly show
+  it (compare posted_bd times), else [] (keep the current times).
 - short_seconds_min, short_seconds_max: best Shorts length range by the data, within {smin}-{smax};
   give {smin} and {smax} if the data does not show a clear answer.
 - queue_order: the ids of the waiting clips, best first (the one most likely to do well goes out first).
@@ -397,6 +420,8 @@ def learn(state, rows):
         teacher_tips_bn: List[str]
         changes_bn: List[str]
         editor_rules: List[str]
+        talk_rules: List[str]
+        post_times_bd: List[str]
         short_seconds_min: int
         short_seconds_max: int
         queue_order: List[str]
@@ -412,7 +437,8 @@ def learn(state, rows):
         rows=json.dumps(rows, ensure_ascii=False), summary=json.dumps(summary(rows), ensure_ascii=False, indent=0),
         queue=json.dumps(q, ensure_ascii=False) if q else "(none)",
         previous=json.dumps(prev.get("editor_rules", []), ensure_ascii=False) if prev else "(nothing yet)",
-        smin=CFG["short_min_seconds"], smax=CFG["short_max_seconds"], hook=int(CFG.get("hook_seconds", 3)))
+        smin=CFG["short_min_seconds"], smax=CFG["short_max_seconds"], hook=int(CFG.get("hook_seconds", 3)),
+        ab=json.dumps(state.get("ab_results", [])[-10:], ensure_ascii=False) or "(none yet)")
     client = genai.Client(api_key=os.environ["GEMINI_API_KEY"], http_options=types.HttpOptions(api_version="v1beta"))
     models = CFG.get("insight_models") or ["gemini-flash-latest", "gemini-flash-lite-latest"]
     for m in [x for x in models for _ in (0, 1)]:  # each model gets a second try (busy servers)
@@ -431,6 +457,10 @@ def learn(state, rows):
             ids = {cid for cid, _ in waiting}
             out["queue_order"] = [i for i in out.get("queue_order", []) if i in ids]
             out["editor_rules"] = [r.strip() for r in out.get("editor_rules", []) if r.strip()][:8]
+            out["talk_rules"] = [r.strip() for r in out.get("talk_rules", []) if r.strip()][:6]
+            import re as _re
+            times = [t for t in out.get("post_times_bd", []) if _re.fullmatch(r"\d{2}:\d{2}", t or "")]
+            out["post_times_bd"] = sorted(set(times))[:3] if len(set(times)) == 3 else []
             out["at"] = time.time()
             out["clips_seen"] = len(rows)
             return out
