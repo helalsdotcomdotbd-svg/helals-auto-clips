@@ -1106,6 +1106,7 @@ def use_drive_gemini_key(drive):
         keys.append((os.environ.get("GEMINI_SECRET_KEY") or os.environ["GEMINI_API_KEY"]).strip())
     os.environ.setdefault("GEMINI_SECRET_KEY", os.environ.get("GEMINI_API_KEY", ""))
     GEMINI_KEYS[:] = list(dict.fromkeys(x for x in keys if x))
+    os.environ["GEMINI_ALL_KEYS"] = ",".join(GEMINI_KEYS)
     if GEMINI_KEYS:
         os.environ["GEMINI_API_KEY"] = GEMINI_KEYS[0]
 
@@ -1318,7 +1319,10 @@ def main():
         pending_updates = [u for u in tg.get_updates(state["tg_offset"]) if not u.get("kick")]
         log(f"Telegram updates waiting: {len(pending_updates)}")
         import talking
-        talk_waiting = bool(tg.CHAT_ID and talking.inbox(drive))
+        waiting_talk = talking.inbox(drive) if tg.CHAT_ID else []
+        wait_until = state.get("gemini_wait_until", 0)
+        talk_waiting = any((urgent and time.time() >= wait_until - 100 * 60) or time.time() >= wait_until
+                           for _, urgent in waiting_talk)
         growth_due = growth_work(state)
         busy = bool(pending_updates or talk_waiting or growth_due
                     or (tg.CHAT_ID and time.time() >= state.get("gemini_wait_until", 0)

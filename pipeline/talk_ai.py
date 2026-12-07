@@ -143,35 +143,40 @@ def _client():
 
 
 def _generate(contents, schema, temperature=0.2):
+    """Ask Gemini; on "busy" wait and retry, on a model's free limit try the next model, then the next key."""
     from google.genai import types
     import analyze
-    client = _client()
+    keys = [os.environ["GEMINI_API_KEY"]] + [k for k in os.environ.get("GEMINI_ALL_KEYS", "").split(",")
+                                             if k and k != os.environ["GEMINI_API_KEY"]]
     models = [m for m in dict.fromkeys([CFG["gemini_model"]] + CFG.get("gemini_fallback_models", []))
               if m not in analyze.DEAD]
-    quota = set()
-    for attempt in range(6):
-        usable = [m for m in models if m not in analyze.DEAD and m not in quota]
-        if not usable:
-            break
-        m = usable[0]
-        try:
-            r = client.models.generate_content(
-                model=m, contents=contents,
-                config=types.GenerateContentConfig(response_mime_type="application/json", response_schema=schema,
-                                                   temperature=temperature))
-            return json.loads(r.text)
-        except Exception as e:
-            msg = str(e)
-            log(f"  Gemini ({m}) error: {msg[:150]}")
-            if "NOT_FOUND" in msg[:80] or "404" in msg[:40]:
-                analyze.DEAD.add(m)
-            elif "RESOURCE_EXHAUSTED" in msg[:80]:
-                quota.add(m)
-            else:
-                analyze._wait(30 * (attempt + 1))
-    if models and all(m in analyze.DEAD or m in quota for m in models):
-        raise RuntimeError("Gemini daily free limit reached on every model")
-    raise RuntimeError("Gemini did not answer")
+    for key in keys:
+        os.environ["GEMINI_API_KEY"] = key
+        client = _client()
+        quota, busy = set(), 0
+        while True:
+            usable = [m for m in models if m not in analyze.DEAD and m not in quota]
+            if not usable or busy >= 5:
+                break
+            m = usable[busy % len(usable)]
+            try:
+                r = client.models.generate_content(
+                    model=m, contents=contents,
+                    config=types.GenerateContentConfig(response_mime_type="application/json",
+                                                       response_schema=schema, temperature=temperature))
+                return json.loads(r.text)
+            except Exception as e:
+                msg = str(e)
+                log(f"  Gemini ({m}) error: {msg[:150]}")
+                if "NOT_FOUND" in msg[:80] or "404" in msg[:40]:
+                    analyze.DEAD.add(m)
+                elif "RESOURCE_EXHAUSTED" in msg[:80]:
+                    quota.add(m)
+                else:
+                    busy += 1
+                    analyze._wait(20 * busy)
+    os.environ["GEMINI_API_KEY"] = keys[0]
+    raise RuntimeError("Gemini busy or free limit reached")
 
 
 def transcribe(chunks, paths: List[Path]):

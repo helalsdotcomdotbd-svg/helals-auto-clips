@@ -167,34 +167,51 @@ def make_new(drive, state, save, alert):
         return False
     if time.time() < state.get("gemini_wait_until", 0) and not waiting[0][1]:
         return False
+    if waiting[0][1] and time.time() < state.get("gemini_wait_until", 0) - 100 * 60:
+        return False  # urgent: retried every ~20 minutes
     v, urgent = waiting[0]
     log(f"Talking video {'(URGENT) ' if urgent else ''}{v['name']} ({int(v.get('size', 0)) // 1048576} MB)")
-    src = drive.download(v["id"], WORK / ("talk_src" + Path(v["name"]).suffix))
     voice, prep = WORK / "talk_voice.wav", WORK / "talk_prep.mp4"
+    src = WORK / ("talk_src" + Path(v["name"]).suffix)
+    started = state.setdefault("talk_started", {})
     try:
-        tr.clean_voice(src, voice)
-        tr.prepare(src, voice, prep)
-        src.unlink(missing_ok=True)
+        info = started.get(v["id"])
+        if info and info.get("prep_id"):  # cleaned + prepared before (Gemini was busy then): reuse it
+            drive.download(info["prep_id"], prep)
+            _voice_from_prep(prep, voice)
+            prep_id = info["prep_id"]
+        else:
+            drive.download(v["id"], src)
+            tr.clean_voice(src, voice)
+            tr.prepare(src, voice, prep)
+            src.unlink(missing_ok=True)
+            prep_id = drive.upload(prep, "drive_edit_copies", "video/mp4")
+            started[v["id"]] = {"prep_id": prep_id, "at": time.time()}
+            save(drive, state)
         chunks = tr.speech_chunks(voice)
         if not chunks:
             tg.send_message(f"ℹ️ <b>{html.escape(v['name'])}</b> ভিডিওতে কোনো কথা শোনা যায়নি, তাই এডিট করা হলো না।")
             drive.move(v["id"], "drive_processed")
+            started.pop(v["id"], None)
             return True
         paths = tr.chunk_audio(voice, chunks, WORK / "talk_chunks")
         try:
             words = talk_ai.transcribe(chunks, paths)
             plan = talk_ai.make_plan(chunks, words, analyze.LEARNED + talk_lessons(state))
         except RuntimeError as e:
-            state["gemini_wait_until"] = time.time() + 2 * 3600
-            alert("gemini", f"Gemini-র আজকের ফ্রি সীমা শেষ, তাই <b>{html.escape(v['name'])}</b> ভিডিওটা এখন এডিট করা গেল না। "
-                            "২ ঘণ্টা পর নিজে আবার চেষ্টা হবে, আপনাকে কিছু করতে হবে না।", 20)
+            state["gemini_wait_until"] = time.time() + (20 * 60 if urgent else 2 * 3600)
+            if urgent:
+                alert("gemini_urgent", f"জরুরি ভিডিও <b>{html.escape(v['name'])}</b>: Gemini এখন খুব ব্যস্ত, তাই একটু দেরি হচ্ছে। "
+                                       "২০ মিনিট পর নিজে আবার চেষ্টা হবে।", 2)
+            else:
+                log("Gemini busy or out of free quota: the video waits 2 hours (nothing to tell the teacher)")
             log(f"talking video waits: {e}")
-            return True
+            return False
         finally:
             for p in paths:
                 p.unlink(missing_ok=True)
-        prep_id = drive.upload(prep, "drive_edit_copies", "video/mp4")
         drive.move(v["id"], "drive_processed")
+        started.pop(v["id"], None)
         state.setdefault("sources", {})[v["id"]] = {"name": v["name"], "more_sent": True, "testi_checked": True,
                                                    "talking": True}
         stamp = time.strftime("%y%m%d%H%M")
