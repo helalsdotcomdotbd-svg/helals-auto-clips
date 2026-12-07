@@ -223,7 +223,7 @@ def find_segments(video: Path, duration: float, request: str = ""):
 
     audio = extract_audio(video, video.with_suffix(".mp3"))
     pauses = silences(audio)
-    client = genai.Client(api_key=os.environ["GEMINI_API_KEY"], http_options=types.HttpOptions(api_version="v1beta"))
+    client = genai.Client(api_key=os.environ["GEMINI_API_KEY"], http_options=types.HttpOptions(api_version="v1beta", timeout=600000))
     smin, smax = SHORT or (CFG["short_min_seconds"], CFG["short_max_seconds"])
     limits = dict(short_min=smin, short_max=smax,
                   long_min=CFG["long_min_seconds"], long_max=CFG["long_max_seconds"])
@@ -643,7 +643,7 @@ class Edit(BaseModel):
 def parse_edit(seg: dict, instruction: str) -> dict:
     from google import genai
     from google.genai import types
-    client = genai.Client(api_key=os.environ["GEMINI_API_KEY"], http_options=types.HttpOptions(api_version="v1beta"))
+    client = genai.Client(api_key=os.environ["GEMINI_API_KEY"], http_options=types.HttpOptions(api_version="v1beta", timeout=600000))
     keep = {k: seg.get(k) for k in ("kind", "start", "end", "language_spoken", "what_is_said_bn",
                                     "overlay_title_bn", "hook_bn", "thumb_text_bn", "seo_title", "description_bn", "tags")}
     prompt = EDIT_PROMPT.format(seg=json.dumps(keep, ensure_ascii=False, indent=1), instruction=instruction)
@@ -693,7 +693,7 @@ def proofread(seg: dict) -> str:
     listening. Returns a short Bangla note of what was fixed ("" if nothing or if it could not run)."""
     from google import genai
     from google.genai import types
-    client = genai.Client(api_key=os.environ["GEMINI_API_KEY"], http_options=types.HttpOptions(api_version="v1beta"))
+    client = genai.Client(api_key=os.environ["GEMINI_API_KEY"], http_options=types.HttpOptions(api_version="v1beta", timeout=600000))
     fields = ("overlay_title_bn", "hook_bn", "thumb_text_bn", "seo_title", "description_bn", "tags", "hashtags")
     texts = {k: seg.get(k) for k in fields}
     prompt = PROOF_PROMPT.format(seg=json.dumps(texts, ensure_ascii=False, indent=1), brand="HELAL'S English Centre")
@@ -769,7 +769,7 @@ def review_clip(clip: Path, seg):
     subprocess.run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", str(clip), "-vf",
                     "scale='if(gt(iw,ih),640,-2)':'if(gt(iw,ih),-2,640)',fps=2", "-c:v", "libx264", "-preset",
                     "veryfast", "-crf", "30", "-c:a", "aac", "-b:a", "48k", "-ac", "1", str(small)], check=True)
-    client = genai.Client(api_key=os.environ["GEMINI_API_KEY"], http_options=types.HttpOptions(api_version="v1beta"))
+    client = genai.Client(api_key=os.environ["GEMINI_API_KEY"], http_options=types.HttpOptions(api_version="v1beta", timeout=600000))
     info = json.dumps({k: seg.get(k) for k in ("kind", "language_spoken", "speaker", "what_is_said_bn",
                                                "overlay_title_bn", "is_testimonial")}, ensure_ascii=False)
     prompt = REVIEW_PROMPT.format(hook=int(CFG.get("hook_seconds", 3)), info=info) + LEARNED

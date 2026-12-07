@@ -413,7 +413,7 @@ def learn(state, rows):
         queue=json.dumps(q, ensure_ascii=False) if q else "(none)",
         previous=json.dumps(prev.get("editor_rules", []), ensure_ascii=False) if prev else "(nothing yet)",
         smin=CFG["short_min_seconds"], smax=CFG["short_max_seconds"], hook=int(CFG.get("hook_seconds", 3)))
-    client = genai.Client(api_key=os.environ["GEMINI_API_KEY"], http_options=types.HttpOptions(api_version="v1beta"))
+    client = genai.Client(api_key=os.environ["GEMINI_API_KEY"], http_options=types.HttpOptions(api_version="v1beta", timeout=600000))
     models = CFG.get("insight_models") or ["gemini-flash-latest", "gemini-flash-lite-latest"]
     for m in [x for x in models for _ in (0, 1)]:  # each model gets a second try (busy servers)
         try:
