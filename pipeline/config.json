@@ -86,5 +86,8 @@
   "weekly_report": "Friday 21:00 BD",
   "keep_class_days": 4,
   "keep_posted_days": 3,
-  "keep_rejected_days": 3
+  "keep_rejected_days": 3,
+  "hold_until": {
+    "r2612071710": "2026-12-08 19:00"
+  }
 }
