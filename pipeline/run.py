@@ -9,7 +9,7 @@
 python run.py            -> everything
 python run.py --check    -> only print whether there is work (used to skip the heavy setup)
 """
-import functools, html, os, re, subprocess, sys, time
+import functools, html, json, os, re, subprocess, sys, time
 from pathlib import Path
 
 from common import CFG, WORK, log, fix_brand_seg
@@ -51,6 +51,7 @@ def telegram_copy(path: Path, kind: str) -> Path:
 def caption(c, note=""):
     s = c["seg"]
     kind = "📱 Short (খাড়া)" if s["kind"] == "short" else "🖥 Long (বড়, আড়াআড়ি)"
+    kind = s.get("label_bn") or kind
     link = f'https://drive.google.com/file/d/{c["file_id"]}/view'
     text = (("⭐ <b>ছাত্রের প্রশংসা</b>\n" if s.get("is_testimonial") else "") +
             f"<b>{html.escape(s['seo_title'])}</b>\n"
@@ -420,6 +421,12 @@ def redo_edits(drive, state):
                     seg[k] = e[k]
             if e.get("tags"):
                 seg["tags"] = e["tags"]
+            if c.get("imported"):  # finished video made outside: only the post texts can change
+                c["status"] = PENDING
+                tg.edit_caption(c["msg_id"], caption(c, f"✏️ লেখা বদলানো হয়েছে: {html.escape(e.get('reply_bn', ''))}"),
+                                tg.buttons(cid))
+                save(drive, state)
+                continue
             if seg.get("progress"):  # before / after video: only the texts change
                 old = c.get("file_id")
                 new_id = f"{cid}e"
@@ -495,6 +502,87 @@ def redo_edits(drive, state):
 
 
 
+# ---------- finished videos made outside this system ----------
+def ready_waiting(drive):
+    if not CFG.get("drive_ready"):
+        return []
+    return [f for f in drive.list("drive_ready") if f["name"].lower().endswith(".json")]
+
+
+def import_ready(drive, state):
+    """Finished videos edited elsewhere (e.g. by Claude) wait in Drive "8_Ready_To_Post" as NAME.mp4 +
+    NAME.json (post texts, same fields as an AI clip) + optional NAME.jpg (thumbnail). They go to Telegram
+    for approval exactly as they are (no AI editing); Approve queues them like any clip."""
+    if not CFG.get("drive_ready"):
+        return
+    by = {}
+    for f in drive.list("drive_ready"):
+        stem, ext = os.path.splitext(f["name"])
+        by.setdefault(stem, {})[ext.lower()] = f
+    done = state.setdefault("ready_done", [])
+    for stem, fs in by.items():
+        v, meta = fs.get(".mp4"), fs.get(".json")
+        if not v or not meta or v["id"] in done:
+            continue
+        local = None
+        try:
+            mp = drive.download(meta["id"], WORK / f"ready_{stem}.json")
+            seg = json.loads(mp.read_text(encoding="utf-8-sig"))
+            mp.unlink(missing_ok=True)
+            local = drive.download(v["id"], WORK / f"ready_{stem}.mp4")
+            dur, w, h = probe(local)
+            seg.setdefault("kind", "short" if h > w and dur <= 90 else "long")
+            seg.setdefault("start_s", 0.0)
+            seg.setdefault("end_s", round(dur, 2))
+            seg.setdefault("start", "")
+            seg.setdefault("language_spoken", "বাংলা")
+            seg.setdefault("proofread", True)
+            fix_brand_seg(seg)
+            sid = f"ready_{v['id']}"
+            cid = "r" + time.strftime("%y%m%d%H%M")
+            c = {"seg": seg, "source_id": sid, "source_name": v["name"], "created": time.strftime("%Y-%m-%d"),
+                 "file_id": v["id"], "imported": True, "priority": bool(seg.get("priority"))}
+            state.setdefault("sources", {})[sid] = {"name": v["name"], "more_sent": True, "testi_checked": True,
+                                                    "deleted": True}
+            for oid, oc in state["clips"].items():  # a corrected version replaces the earlier one
+                if (seg.get("replaces") and oc.get("imported") and oc.get("source_name") == seg["replaces"]
+                        and oc["status"] in (PENDING, AWAIT_EDIT, EDIT_REQ, APPROVED, ERROR)):
+                    oc["status"] = CANCELLED
+                    try:
+                        drive.move(oc["file_id"], "drive_rejected")
+                        tg.edit_caption(oc["msg_id"], caption(oc, "❌ বাতিল: নতুন ঠিক করা সংস্করণ নিচে পাঠানো হলো"))
+                    except Exception as e:
+                        log(f"cancel old version {oid}: {e}")
+            drive.move(v["id"], "drive_clips")
+            if fs.get(".jpg"):
+                seg["thumb_file_id"] = fs[".jpg"]["id"]
+                drive.move(fs[".jpg"]["id"], "drive_clips")
+            prev = telegram_copy(local, "short" if h > w else "long")
+            pd, pw, ph = probe(prev)
+            c["msg_id"] = tg.send_video(prev, caption(c, "🎬 Claude-এর এডিট করা ভিডিও, পোস্টের জন্য রেডি"),
+                                        tg.buttons(cid), width=pw, height=ph, duration=int(pd))
+            c["status"] = PENDING
+            if seg.get("thumb_file_id"):
+                th = drive.download(seg["thumb_file_id"], WORK / f"ready_{stem}.jpg")
+                tg.send_photo(th, "🖼 থাম্বনেইল (YouTube ও Facebook-এ এটাই যাবে)", reply_to=c["msg_id"])
+                th.unlink(missing_ok=True)
+            if seg.get("personal_caption_bn"):
+                tg.send_message("👤 আপনার ব্যক্তিগত Facebook আইডির জন্য (পেজের পোস্ট Share করে এটা লিখে দিন):\n\n"
+                                + html.escape(seg["personal_caption_bn"]), reply_to=c["msg_id"])
+            if prev != local:
+                prev.unlink(missing_ok=True)
+            drive.delete(meta["id"])
+            state["clips"][cid] = c
+            done.append(v["id"])
+            log(f"ready video {v['name']} sent for approval as {cid}")
+        except Exception as e:
+            log(f"ready video {stem} failed: {e}")
+            alert("ready", f"রেডি ভিডিও <b>{html.escape(stem)}</b> টেলিগ্রামে পাঠাতে সমস্যা: {html.escape(str(e))[:150]}", 6)
+        finally:
+            if local:
+                local.unlink(missing_ok=True)
+        save(drive, state)
+
 # ---------- daily posting schedule ----------
 BD = __import__("datetime").timezone(__import__("datetime").timedelta(hours=6))
 BN_DIGITS = str.maketrans("0123456789", "০১২৩৪৫৬৭৮৯")
@@ -564,6 +652,9 @@ def pick_for_slot(state, slot):
     q = queue(state)
     if not q:
         return []
+    pri = [x for x in q if x[1].get("priority")]
+    if pri:  # a video the teacher asked to post first (e.g. a time-sensitive announcement)
+        return [pri[0]]
     # the teacher's own videos are few: at least 2 a week (spread out, never two days running unless there are
     # many waiting); class clips fill all the other posting times
     own = [x for x in q if x[1]["seg"].get("talking")]
@@ -592,10 +683,8 @@ def pick_for_slot(state, slot):
 def publish_approved(drive, state):
     import publish as pub
     pub.FB_STATE = state
-    now_list = [(cid, c) for cid, c in queue(state) if c.get("now")]  # urgent: "post now" pressed
-    if now_list:
-        todo = now_list[:1]
-    else:
+    todo = [(cid, c) for cid, c in queue(state) if c.get("now") or c["seg"].get("post_now")][:1]
+    if not todo:  # urgent "post now" / ready videos marked post_now go at once, no slot
         slot = due_slot(state)
         if not slot:
             return
@@ -612,15 +701,23 @@ def publish_approved(drive, state):
             except Exception as e:
                 log(f"proofread failed: {e}")
         fix_brand_seg(s)
-        tags = list(dict.fromkeys(s["tags"] + CFG["base_tags"]))
+        own = s.get("own_tags_only", bool(c.get("imported")))  # finished outside videos: only their own tags
+        base_t, base_h = ([], []) if own else (CFG["base_tags"], CFG["base_hashtags"])
+        footer = s.get("footer_bn") or (CFG.get("ready_footer") if c.get("imported") else "") or CFG["description_footer"]
+        tags = list(dict.fromkeys(s["tags"] + base_t))
         while tags and len(",".join(tags)) > 480:
             tags.pop()
         hashtags = " ".join(dict.fromkeys([h if h.startswith("#") else "#" + h for h in s["hashtags"]]
-                                          + CFG["base_hashtags"]))
-        desc = f"{s['description_bn']}\n\n{CFG['description_footer']}\n\n{hashtags}"
+                                          + base_h))
+        desc = f"{s['description_bn']}\n\n{footer}\n\n{hashtags}"
         local = drive.download(c["file_id"], WORK / f"pub_{cid}.mp4")
         thumb = None
-        if s["kind"] == "long":
+        if s.get("thumb_file_id"):
+            try:
+                thumb = drive.download(s["thumb_file_id"], WORK / f"thumb_{cid}.jpg")
+            except Exception as e:
+                log(f"thumbnail download failed: {e}")
+        if s["kind"] == "long" and not thumb and not s.get("no_thumb"):
             try:
                 thumb = make_thumb(local, s)
             except Exception as e:
@@ -629,7 +726,7 @@ def publish_approved(drive, state):
         links = c.setdefault("links", {})
         errors = []
         tags_rev = list(reversed(hashtags.split()))
-        desc_alt = f"{s.get('caption_alt_bn') or s['description_bn']}\n\n{CFG['description_footer']}\n\n{' '.join(tags_rev)}"
+        desc_alt = f"{s.get('caption_alt_bn') or s['description_bn']}\n\n{footer}\n\n{' '.join(tags_rev)}"
         title_alt = s.get("title_alt_bn") or s["seo_title"]
         delay = int(CFG.get("facebook_second_page_delay_min", 90)) * 60
         targets = [("YouTube", CFG["upload_to_youtube"], pub.youtube, s["seo_title"], desc)]
@@ -1022,11 +1119,18 @@ def read_telegram(drive, state):
                 growth.queue_quote(state, cid, c)
                 c["status"] = APPROVED
                 c["approved_at"] = time.time()
-                pos = len(queue(state))
-                if c["seg"].get("talking"):  # own videos skip the line: about one a day
+                if c["seg"].get("post_now"):  # the teacher wants this one out right away, not in the line
+                    tg.answer(cb["id"], "এখনই পোস্ট হচ্ছে")
+                    tg.edit_caption(c["msg_id"], caption(c, "✅ Approve হয়েছে · কয়েক মিনিটের মধ্যে পোস্ট হচ্ছে"))
+                    continue
+                if c.get("priority"):
+                    pos = 1
+                    when = bn_time(next_slots(state, 1)[-1])
+                elif c["seg"].get("talking"):  # own videos skip the line: about one a day
                     pos = sum(1 for _, x in queue(state) if x["seg"].get("talking"))
                     when = bn_time(next_slots(state, min(pos, 1) + (pos - 1) * len(post_times()))[-1])
                 else:
+                    pos = len(queue(state))
                     when = bn_time(next_slots(state, pos)[-1])
                 tg.answer(cb["id"], f"লাইনে রাখা হলো, পোস্ট হবে {when}")
                 tg.edit_caption(c["msg_id"], caption(c, f"✅ Approve হয়েছে · লাইনে {pos} নম্বর · "
@@ -1342,6 +1446,8 @@ def main():
                     or any(n not in state.get("reprocessed", []) for n in CFG.get("reprocess", []))
                     or bool(edit_copy_backlog(state))
                     or bool(unsent(state))
+                    or bool(ready_waiting(drive))
+                    or any(c["seg"].get("post_now") for _, c in queue(state))
                     or (due_slot(state) and queue(state)))
         talk_edit = any(c["status"] == EDIT_REQ and c["seg"].get("talking") for c in state["clips"].values())
         talk = talk_waiting or talk_edit or growth_due == "render"
@@ -1374,6 +1480,7 @@ def main():
         return
     offer_more_buttons(state)
     save(drive, state)
+    import_ready(drive, state)  # first: a corrected version must cancel the old one before any posting
     publish_approved(drive, state)
     redo_edits(drive, state)
     do_requests(drive, state)

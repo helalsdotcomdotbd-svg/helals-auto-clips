@@ -7,6 +7,7 @@
   "drive_processed": "5_Processed_Class_Videos",
   "drive_moments": "6_Student_Moments",
   "drive_edit_copies": "7_Edit_Copies",
+  "drive_ready": "8_Ready_To_Post",
   "progress_min_days": 30,
   "max_segments_per_video": 6,
   "min_quality_score": 6,
@@ -28,6 +29,7 @@
     "hook_box": "#143F24"
   },
   "call_to_action": "ফ্রি ক্লাসে যোগ দিতে WhatsApp করুন: +880 1305-447163",
+  "ready_footer": "হেলাল'স ইংলিশ সেন্টার\nWhatsApp: +880 1305-447163\nhttps://wa.me/8801305447163\nওয়েবসাইট: helals.com.bd",
   "description_footer": "প্রবাসীদের জন্য ফ্রি ইংলিশ ক্লাস: প্রতি শুক্রবার, বাংলাদেশ সময় রাত ৮টা ও রাত ১২টা।\nযোগ দিতে WhatsApp করুন: +880 1305-447163\nhttps://wa.me/8801305447163\nওয়েবসাইট: helals.com.bd\n\nগ্রামার ছাড়া, মুখে মুখে প্র্যাকটিস করে সহজ ইংরেজি শিখুন। ইনশাআল্লাহ আপনিও পারবেন।",
   "base_tags": [
     "HELAL'S English Centre",
