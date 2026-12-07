@@ -80,7 +80,8 @@ def render_clip(drive, c, prep: Path, voice: Path, out: Path):
     tl = tr.render(prep, voice, t["chunks"], pplan, keep, out, part)
     seg = c["seg"]
     seg["end_s"] = round(tl["total"], 2)
-    seg["kind"] = "short" if tl["total"] <= float(CFG.get("talk_short_max_seconds", 90)) else "long"
+    seg["kind"] = "short"  # the teacher's rule: own videos are vertical Shorts/Reels only, no landscape thumbnail
+    seg["seconds"] = round(tl["total"], 1)
     t["timeline"] = tl
     return tl
 
@@ -121,6 +122,13 @@ def send(drive, state, cid, c, prep, voice, note="", do_review=True):
     """Render, check, save in Drive and send to Telegram with the buttons."""
     import run
     out = WORK / f"{cid}.mp4"
+    if not c["seg"].get("texts_checked"):
+        try:
+            from analyze import proofread
+            proofread(c["seg"])  # titles, description, tags: a separate spelling check
+            c["seg"]["texts_checked"] = True
+        except Exception as e:
+            log(f"proofread failed: {e}")
     fix_brand_seg(c["seg"])
     render_clip(drive, c, prep, voice, out)
     if do_review:
@@ -148,10 +156,6 @@ def send(drive, state, cid, c, prep, voice, note="", do_review=True):
             tg.send_photo(q, "💬 কোট-কার্ড: এই ভিডিও Approve করলে আপনার কথাটা ছবি হিসেবেও Facebook-এ পোস্ট হবে।",
                           reply_to=c["msg_id"])
             q.unlink(missing_ok=True)
-        if s["kind"] == "long":
-            th = run.make_thumb(out, s)
-            tg.send_photo(th, "🖼 থাম্বনেইল (YouTube-এ এটা আর আরেকটা লেখা দিয়ে A/B টেস্ট হবে)।", reply_to=c["msg_id"])
-            th.unlink(missing_ok=True)
     except Exception as e:
         log(f"extra pictures failed: {e}")
     for p in {out, prev}:
@@ -198,6 +202,7 @@ def make_new(drive, state, save, alert):
         try:
             words = talk_ai.transcribe(chunks, paths)
             plan = talk_ai.make_plan(chunks, words, analyze.LEARNED + talk_lessons(state))
+            plan = talk_ai.proofread_plan(plan)
         except RuntimeError as e:
             state["gemini_wait_until"] = time.time() + (20 * 60 if urgent else 2 * 3600)
             if urgent:

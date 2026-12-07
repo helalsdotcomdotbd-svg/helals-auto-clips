@@ -285,3 +285,46 @@ def new_hook(seg, age_days, lessons=""):
     return _generate(REHOOK.format(age=int(age_days), what=seg.get("what_is_said_bn", ""),
                                    hook=seg.get("hook_bn", ""), title=seg.get("seo_title", ""),
                                    lessons=lessons), NewHook, 0.6)
+
+
+class ProofCaps(BaseModel):
+    captions: List[Caption]
+    popups: List[Popup]
+    hook_text_bn: str
+    intro_title_bn: str
+    intro_sub_bn: str
+    end_title_bn: str
+    end_sub_bn: str
+
+
+PROOF = """You are a strict Bangla proofreader for on-screen video text of HELAL'S English Centre (Bangladesh).
+Fix every spelling mistake, wrong word (speech-to-text errors), grammar and punctuation in the texts below, using
+standard Bangladeshi Bangla spelling (e.g. কুরআন, তিলাওয়াত, ইনশাআল্লাহ, আসসালামু আলাইকুম, ইংলিশ, প্রবাসী).
+Keep the meaning exactly; do not add or remove ideas; keep *stars* around the same key words; keep English sentences
+in correct English. The centre's name in Bangla is exactly "হেলাল'স ইংলিশ সেন্টার". Never the word "ভাই".
+Return every item (same i / until / style / gold values), corrected.
+{texts}"""
+
+
+def proofread_plan(plan):
+    """Second, separate check of every on-screen word (the teacher saw wrong words in an earlier video)."""
+    texts = {"captions": plan.get("captions", []), "popups": plan.get("popups", []),
+             "hook_text_bn": (plan.get("hook") or {}).get("text_bn", ""),
+             **{k: plan.get(k, "") for k in ("intro_title_bn", "intro_sub_bn", "end_title_bn", "end_sub_bn")}}
+    try:
+        r = _generate(PROOF.format(texts=json.dumps(texts, ensure_ascii=False)), ProofCaps, 0.1)
+    except Exception as e:
+        log(f"  on-screen proofread failed: {e}")
+        return plan
+    old = {c["i"] for c in plan.get("captions", [])}
+    caps = [c for c in r.get("captions", []) if c.get("i") in old and c.get("text")]
+    if len(caps) >= 0.9 * len(old):
+        plan["captions"] = caps
+    if len(r.get("popups", [])) == len(plan.get("popups", [])):
+        plan["popups"] = r["popups"]
+    if r.get("hook_text_bn"):
+        plan.setdefault("hook", {})["text_bn"] = r["hook_text_bn"]
+    for k in ("intro_title_bn", "intro_sub_bn", "end_title_bn", "end_sub_bn"):
+        if r.get(k):
+            plan[k] = r[k]
+    return plan

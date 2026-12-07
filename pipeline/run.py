@@ -571,11 +571,11 @@ def pick_for_slot(state, slot):
     if own and cls:
         posted_own = [c.get("posted_at", 0) for c in state["clips"].values()
                       if c["status"] == POSTED and c["seg"].get("talking")]
-        week = sum(1 for t in posted_own if time.time() - t < 7 * 86400)
         last = max(posted_own, default=0)
         gap_h = (time.time() - last) / 3600
-        own_turn = (week < int(CFG.get("own_videos_per_week_min", 2)) and gap_h > 44) or \
-                   (len(own) >= 6 and gap_h > 20)
+        # the teacher's rule (2026-12-07): his own fresh videos must not wait in the line; one goes at the next
+        # posting time (at most one a day), class clips fill all the other times
+        own_turn = gap_h > 20
         q = own if own_turn else cls
     want = "short" if slot.hour < 20 else "long"
     pref = [x for x in q if x[1]["seg"]["kind"] == want] or q
@@ -1023,7 +1023,11 @@ def read_telegram(drive, state):
                 c["status"] = APPROVED
                 c["approved_at"] = time.time()
                 pos = len(queue(state))
-                when = bn_time(next_slots(state, pos)[-1])
+                if c["seg"].get("talking"):  # own videos skip the line: about one a day
+                    pos = sum(1 for _, x in queue(state) if x["seg"].get("talking"))
+                    when = bn_time(next_slots(state, min(pos, 1) + (pos - 1) * len(post_times()))[-1])
+                else:
+                    when = bn_time(next_slots(state, pos)[-1])
                 tg.answer(cb["id"], f"লাইনে রাখা হলো, পোস্ট হবে {when}")
                 tg.edit_caption(c["msg_id"], caption(c, f"✅ Approve হয়েছে · লাইনে {pos} নম্বর · "
                                                         f"পোস্ট হবে আনুমানিক {when}".translate(BN_DIGITS)))

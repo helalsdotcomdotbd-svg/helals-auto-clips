@@ -13,12 +13,22 @@ FB_API = "https://graph.facebook.com/v21.0"
 
 
 LAST_YT = {"privacy": "", "thumb_error": ""}
+
+
+def _seconds(video: Path) -> float:
+    import subprocess
+    try:
+        out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0",
+                              str(video)], capture_output=True, text=True).stdout
+        return float(out.strip() or 0)
+    except Exception:
+        return 0.0
 THUMB = {"path": None}  # thumbnail for the long video being published
 
 
 def youtube(video: Path, kind: str, title: str, description: str, tags):
     yt = build("youtube", "v3", credentials=google_creds(), cache_discovery=False)
-    if kind == "short" and "#shorts" not in title.lower():
+    if kind == "short" and _seconds(video) <= 180 and "#shorts" not in title.lower():
         title = f"{title} #Shorts"
     body = {
         "snippet": {"title": title[:100], "description": description[:4900],
@@ -76,6 +86,10 @@ FB_STATE = {}
 def facebook(video: Path, kind: str, title: str, description: str, tags=None, page: str = "", publish_at: int = 0):
     """publish_at (unix time, 0 = now): Facebook publishes the post itself at that time."""
     token = page_token(FB_STATE, page)
+    if kind == "short" and _seconds(video) > 90:  # Facebook Reels take at most 90 s: a longer vertical video
+        kind, thumb_off = "long", True                  # goes as a normal page video (no landscape thumbnail)
+    else:
+        thumb_off = False
     if kind == "short":
         r = requests.post(f"{FB_API}/{page}/video_reels",
                           data={"upload_phase": "start", "access_token": token}, timeout=60)
@@ -94,7 +108,7 @@ def facebook(video: Path, kind: str, title: str, description: str, tags=None, pa
         r.raise_for_status()
         return f"https://facebook.com/reel/{video_id}"
     # long landscape video
-    thumb = THUMB.get("path")
+    thumb = None if thumb_off else THUMB.get("path")
     with open(video, "rb") as f, (open(thumb, "rb") if thumb else open(os.devnull, "rb")) as tf:
         files = {"source": (video.name, f, "video/mp4")}
         if thumb:
