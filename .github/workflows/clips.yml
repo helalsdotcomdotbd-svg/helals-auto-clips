@@ -2,8 +2,8 @@ name: Class clips
 
 on:
   schedule:
-    - cron: "7 1,4,7,9,11,13,16,19,22 * * *"
-    - cron: "37 9,10,13,14,16,17 * * *"   # extra tries after each posting time, because GitHub sometimes skips or delays a timer   # posts at 09/13/16 UTC = 3 PM, 7 PM, 10 PM BD; other runs pick up new classes. Buttons start a run instantly via the relay
+    - cron: "7 1,4,6,7,9,11,13,16,19,22 * * *"
+    - cron: "37 6,7,9,10,13,14,16,17 * * *"   # extra tries after each posting time, because GitHub sometimes skips or delays a timer   # posts at 06/09/13/16 UTC = 12 PM, 3 PM, 7 PM, 10 PM BD; other runs pick up new classes. Buttons start a run instantly via the relay
   workflow_dispatch:
     inputs:
       update:
