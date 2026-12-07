@@ -17,6 +17,8 @@ class Drive:
         self.ids = {k: self._folder(CFG[k], self.root)
                     for k in ("drive_inbox", "drive_clips", "drive_posted", "drive_rejected", "drive_processed",
                           "drive_moments", "drive_edit_copies")}
+        if CFG.get("drive_ready"):
+            self.ids["drive_ready"] = self._folder(CFG["drive_ready"], self.root)
 
     def _q(self, q, order="createdTime"):
         out, token = [], None
