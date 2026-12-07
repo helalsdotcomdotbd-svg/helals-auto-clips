@@ -533,6 +533,15 @@ def import_ready(drive, state):
                  "file_id": v["id"], "imported": True, "priority": bool(seg.get("priority"))}
             state.setdefault("sources", {})[sid] = {"name": v["name"], "more_sent": True, "testi_checked": True,
                                                     "deleted": True}
+            for oid, oc in state["clips"].items():  # a corrected version replaces the earlier one
+                if (seg.get("replaces") and oc.get("imported") and oc.get("source_name") == seg["replaces"]
+                        and oc["status"] in (PENDING, AWAIT_EDIT, EDIT_REQ, APPROVED, ERROR)):
+                    oc["status"] = CANCELLED
+                    try:
+                        drive.move(oc["file_id"], "drive_rejected")
+                        tg.edit_caption(oc["msg_id"], caption(oc, "❌ বাতিল: নতুন ঠিক করা সংস্করণ নিচে পাঠানো হলো"))
+                    except Exception as e:
+                        log(f"cancel old version {oid}: {e}")
             drive.move(v["id"], "drive_clips")
             if fs.get(".jpg"):
                 seg["thumb_file_id"] = fs[".jpg"]["id"]
@@ -642,13 +651,15 @@ def pick_for_slot(state, slot):
 def publish_approved(drive, state):
     import publish as pub
     pub.FB_STATE = state
-    slot = due_slot(state)
-    if not slot:
-        return
-    todo = pick_for_slot(state, slot)
+    todo = [(cid, c) for cid, c in queue(state) if c["seg"].get("post_now")]  # posted at once, no slot
     if not todo:
-        return
-    state["last_slot"] = slot.strftime("%Y-%m-%d %H:%M")
+        slot = due_slot(state)
+        if not slot:
+            return
+        todo = pick_for_slot(state, slot)
+        if not todo:
+            return
+        state["last_slot"] = slot.strftime("%Y-%m-%d %H:%M")
     for cid, c in todo:
         s = c["seg"]
         if "proofread" not in s:  # clips made before proofreading existed: check the post texts now
@@ -658,12 +669,14 @@ def publish_approved(drive, state):
             except Exception as e:
                 log(f"proofread failed: {e}")
         fix_brand_seg(s)
-        tags = list(dict.fromkeys(s["tags"] + CFG["base_tags"]))
+        base_t, base_h = ([], []) if s.get("own_tags_only") else (CFG["base_tags"], CFG["base_hashtags"])
+        footer = s.get("footer_bn") or CFG["description_footer"]
+        tags = list(dict.fromkeys(s["tags"] + base_t))
         while tags and len(",".join(tags)) > 480:
             tags.pop()
         hashtags = " ".join(dict.fromkeys([h if h.startswith("#") else "#" + h for h in s["hashtags"]]
-                                          + CFG["base_hashtags"]))
-        desc = f"{s['description_bn']}\n\n{CFG['description_footer']}\n\n{hashtags}"
+                                          + base_h))
+        desc = f"{s['description_bn']}\n\n{footer}\n\n{hashtags}"
         local = drive.download(c["file_id"], WORK / f"pub_{cid}.mp4")
         thumb = None
         if s.get("thumb_file_id"):
@@ -671,7 +684,7 @@ def publish_approved(drive, state):
                 thumb = drive.download(s["thumb_file_id"], WORK / f"thumb_{cid}.jpg")
             except Exception as e:
                 log(f"thumbnail download failed: {e}")
-        if s["kind"] == "long" and not thumb:
+        if s["kind"] == "long" and not thumb and not s.get("no_thumb"):
             try:
                 thumb = make_thumb(local, s)
             except Exception as e:
@@ -680,7 +693,7 @@ def publish_approved(drive, state):
         links = c.setdefault("links", {})
         errors = []
         tags_rev = list(reversed(hashtags.split()))
-        desc_alt = f"{s.get('caption_alt_bn') or s['description_bn']}\n\n{CFG['description_footer']}\n\n{' '.join(tags_rev)}"
+        desc_alt = f"{s.get('caption_alt_bn') or s['description_bn']}\n\n{footer}\n\n{' '.join(tags_rev)}"
         title_alt = s.get("title_alt_bn") or s["seo_title"]
         delay = int(CFG.get("facebook_second_page_delay_min", 90)) * 60
         targets = [("YouTube", CFG["upload_to_youtube"], pub.youtube, s["seo_title"], desc)]
@@ -1008,7 +1021,11 @@ def read_telegram(drive, state):
             if action == "ap":
                 c["status"] = APPROVED
                 c["approved_at"] = time.time()
-                pos = len(queue(state))
+                if c["seg"].get("post_now"):  # the teacher wants this one out right away, not in the line
+                    tg.answer(cb["id"], "এখনই পোস্ট হচ্ছে")
+                    tg.edit_caption(c["msg_id"], caption(c, "✅ Approve হয়েছে · কয়েক মিনিটের মধ্যে পোস্ট হচ্ছে"))
+                    continue
+                pos = 1 if c.get("priority") else len(queue(state))
                 when = bn_time(next_slots(state, pos)[-1])
                 tg.answer(cb["id"], f"লাইনে রাখা হলো, পোস্ট হবে {when}")
                 tg.edit_caption(c["msg_id"], caption(c, f"✅ Approve হয়েছে · লাইনে {pos} নম্বর · "
@@ -1222,6 +1239,7 @@ def main():
                     or bool(edit_copy_backlog(state))
                     or bool(unsent(state))
                     or bool(ready_waiting(drive))
+                    or any(c["seg"].get("post_now") for _, c in queue(state))
                     or (due_slot(state) and queue(state)))
         print(f"work={'true' if busy else 'false'}")
         with open(os.environ.get("GITHUB_OUTPUT", os.devnull), "a") as f:
