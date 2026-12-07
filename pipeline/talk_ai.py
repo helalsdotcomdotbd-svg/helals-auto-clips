@@ -183,7 +183,7 @@ def transcribe(chunks, paths: List[Path]):
     """{i: {"text", "kind"}} for every speech piece (pieces sent as separate audio parts, so times are exact)."""
     from google.genai import types
     out = {}
-    batch = 70
+    batch = 150  # one request for a normal video (free Gemini allows only a few requests a day)
     for b in range(0, len(paths), batch):
         contents = [TRANSCRIBE]
         for i in range(b, min(len(paths), b + batch)):
