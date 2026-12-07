@@ -2,6 +2,21 @@ import json, os, socket, time
 
 socket.setdefaulttimeout(300)  # a stuck Google/Telegram connection must never hang the whole run
 START = time.time()
+
+import subprocess as _sp
+_sp_run = _sp.run
+
+
+def _run_with_timeout(cmd, *a, **kw):
+    """2026-12-07: one ffmpeg hung for 3 hours and blocked every other job (posting too). Any ffmpeg/ffprobe
+    call without its own time limit now stops after 40 minutes, so that clip fails and the run goes on."""
+    if "timeout" not in kw and isinstance(cmd, (list, tuple)) and cmd and \
+            os.path.basename(str(cmd[0])) in ("ffmpeg", "ffprobe"):
+        kw["timeout"] = 2400
+    return _sp_run(cmd, *a, **kw)
+
+
+_sp.run = _run_with_timeout
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
