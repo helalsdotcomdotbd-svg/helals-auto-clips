@@ -167,12 +167,12 @@ def prepare(src: Path, voice_wav: Path, out: Path):
     try:
         run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", src, "-i", voice_wav, "-map", "0:v:0",
              "-map", "1:a:0", "-vf", vf, "-c:v", "libx264", "-preset", "veryfast", "-crf", 19, "-c:a", "aac",
-             "-b:a", "192k", "-shortest", out])
+             "-b:a", "192k", "-shortest", out], timeout=4 * 3600)
     except subprocess.CalledProcessError:  # no zscale in this FFmpeg: plain conversion
         vf = vf.split("format=yuv420p,", 1)[-1] if "zscale" in vf else vf
         run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", src, "-i", voice_wav, "-map", "0:v:0",
              "-map", "1:a:0", "-vf", vf, "-c:v", "libx264", "-preset", "veryfast", "-crf", 19, "-c:a", "aac",
-             "-b:a", "192k", "-shortest", out])
+             "-b:a", "192k", "-shortest", out], timeout=4 * 3600)
     return out
 
 
