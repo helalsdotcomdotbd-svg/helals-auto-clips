@@ -1270,8 +1270,8 @@ def main():
         return
     offer_more_buttons(state)
     save(drive, state)
+    import_ready(drive, state)  # first: a corrected version must cancel the old one before any posting
     publish_approved(drive, state)
-    import_ready(drive, state)
     redo_edits(drive, state)
     do_requests(drive, state)
     resend_unsent(drive, state)
