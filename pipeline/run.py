@@ -669,8 +669,9 @@ def publish_approved(drive, state):
             except Exception as e:
                 log(f"proofread failed: {e}")
         fix_brand_seg(s)
-        base_t, base_h = ([], []) if s.get("own_tags_only") else (CFG["base_tags"], CFG["base_hashtags"])
-        footer = s.get("footer_bn") or CFG["description_footer"]
+        own = s.get("own_tags_only", bool(c.get("imported")))  # finished outside videos: only their own tags
+        base_t, base_h = ([], []) if own else (CFG["base_tags"], CFG["base_hashtags"])
+        footer = s.get("footer_bn") or (CFG.get("ready_footer") if c.get("imported") else "") or CFG["description_footer"]
         tags = list(dict.fromkeys(s["tags"] + base_t))
         while tags and len(",".join(tags)) > 480:
             tags.pop()
