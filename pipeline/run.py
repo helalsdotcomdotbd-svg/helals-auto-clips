@@ -624,8 +624,18 @@ def bn_time(t):
     return f"{day} {part} {h}টা{'' if t.minute == 0 else ':' + str(t.minute).zfill(2)}".translate(BN_DIGITS)
 
 
+def held(cid):
+    """A clip the teacher wants out only at a set time (config hold_until, Bangladesh time 'YYYY-MM-DD HH:MM')."""
+    import datetime as dt
+    until = CFG.get("hold_until", {}).get(cid)
+    if not until:
+        return False
+    t = dt.datetime.strptime(until, "%Y-%m-%d %H:%M").replace(tzinfo=dt.timezone(dt.timedelta(hours=6)))
+    return dt.datetime.now(dt.timezone.utc) < t
+
+
 def queue(state):
-    return sorted([(cid, c) for cid, c in state["clips"].items() if c["status"] == APPROVED],
+    return sorted([(cid, c) for cid, c in state["clips"].items() if c["status"] == APPROVED and not held(cid)],
                   key=lambda x: x[1].get("approved_at", 0))
 
 
