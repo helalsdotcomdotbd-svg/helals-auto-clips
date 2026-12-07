@@ -126,7 +126,7 @@ def compare(before: Path, after: Path, m1, m2):
     from google import genai
     from google.genai import types
     import analyze
-    client = genai.Client(api_key=os.environ["GEMINI_API_KEY"], http_options=types.HttpOptions(api_version="v1beta"))
+    client = genai.Client(api_key=os.environ["GEMINI_API_KEY"], http_options=types.HttpOptions(api_version="v1beta", timeout=600000))
     prompt = COMPARE_PROMPT.format(d1=m1["date"], d2=m2["date"], name=m2["name"], mx=PART_MAX)
     a1, a2 = _mp3(before), _mp3(after)
     models = [CFG["gemini_model"]] + CFG.get("gemini_fallback_models", [])

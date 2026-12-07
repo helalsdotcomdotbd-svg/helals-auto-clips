@@ -139,7 +139,7 @@ Make the editing plan. The teacher's STANDING RULES (never break them):
 def _client():
     from google import genai
     from google.genai import types
-    return genai.Client(api_key=os.environ["GEMINI_API_KEY"], http_options=types.HttpOptions(api_version="v1beta"))
+    return genai.Client(api_key=os.environ["GEMINI_API_KEY"], http_options=types.HttpOptions(api_version="v1beta", timeout=600000))
 
 
 def _generate(contents, schema, temperature=0.2):
