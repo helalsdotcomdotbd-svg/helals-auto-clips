@@ -1,0 +1,43 @@
+name: Health check (read-only)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["claude/**"]
+    paths: [".health_check_trigger"]
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: write
+    env:
+      APP_SECRETS: ${{ secrets.APP_SECRETS }}
+      GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+      GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+      GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      GEMINI_BACKUP_KEY: ${{ secrets.GEMINI_BACKUP_KEY }}
+      FB_PAGE_ID: ${{ secrets.FB_PAGE_ID }}
+      FB_PAGE_TOKEN: ${{ secrets.FB_PAGE_TOKEN }}
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -q -r requirements.txt && sudo apt-get install -y -qq ffmpeg >/dev/null
+      - name: Check everything (read-only)
+        run: python tools/health_check.py 2>&1 | tee health.txt
+      - name: Save the report on branch health-results
+        if: always()
+        run: |
+          git config user.name "health-check"; git config user.email "actions@users.noreply.github.com"
+          cp health.txt /tmp/health.txt
+          git checkout --orphan health-results
+          git rm -rq --cached . ; rm -rf ./* .github .gitignore 2>/dev/null || true
+          cp /tmp/health.txt health.txt
+          git add health.txt && git commit -qm "health report" && git push -f origin health-results
