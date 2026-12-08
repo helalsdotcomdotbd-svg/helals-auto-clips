@@ -746,8 +746,10 @@ def publish_approved(drive, state):
             targets.append((f"Facebook{'' if n == 0 else ' ' + str(n + 1)}", CFG["upload_to_facebook"],
                             functools.partial(pub.facebook, page=pid, publish_at=later),
                             title_alt if n else s["seo_title"], desc_alt if n else desc))
-        vertical = s["kind"] == "short" or s.get("vertical")
-        if vertical and CFG.get("upload_to_instagram", True):
+        # the teacher (2026-12-08): the SAME videos that go to YouTube/Facebook also go to Instagram and TikTok,
+        # at the same posting time (landscape ones too, within each app's length limit)
+        secs = pub._seconds(local)
+        if secs <= 900 and CFG.get("upload_to_instagram", True):
             # Instagram Reels: through each page that has an Instagram professional account linked
             try:
                 for n, (pid, ig) in enumerate(pub.instagram_accounts(state).items()):
@@ -756,7 +758,7 @@ def publish_approved(drive, state):
                                     s["seo_title"], desc))
             except Exception as e:
                 log(f"Instagram accounts: {e}")
-        if vertical and CFG.get("upload_to_tiktok", True) and pub.TIKTOK.get("refresh_token"):
+        if secs <= 600 and CFG.get("upload_to_tiktok", True) and pub.TIKTOK.get("refresh_token"):
             targets.append(("TikTok", True, pub.tiktok, s["seo_title"], " ".join(hashtags.split()[:5])))
         for name, enabled, fn, title, text in targets:
             if not enabled or links.get(name):
