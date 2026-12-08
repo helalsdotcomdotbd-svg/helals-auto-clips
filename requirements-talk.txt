@@ -1,0 +1,9 @@
+# Only for the teacher's own talking videos (installed only when such a video is waiting)
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch==2.6.0+cpu
+torchaudio==2.6.0+cpu
+deepfilternet==0.5.6
+mediapipe
+opencv-python-headless
+numpy<2.3
+pillow

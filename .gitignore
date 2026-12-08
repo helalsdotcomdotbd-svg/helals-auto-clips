@@ -3,3 +3,4 @@ __pycache__/
 client_secret*.json
 *.mp4
 *.mp3
+!assets/audio/*.mp3

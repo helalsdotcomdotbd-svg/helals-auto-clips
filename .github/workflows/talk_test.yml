@@ -1,0 +1,64 @@
+name: Own-video editor test (dry run)
+
+on:
+  push:
+    branches: ["claude/**"]
+    paths: [".talk_test_trigger"]
+  workflow_dispatch:
+    inputs:
+      name:
+        description: "File name in Drive HELAL Auto Clips/Talk_Test (empty = newest)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      APP_SECRETS: ${{ secrets.APP_SECRETS }}
+      GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+      GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+      GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      GEMINI_BACKUP_KEY: ${{ secrets.GEMINI_BACKUP_KEY }}
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg libegl1 libgles2 >/dev/null
+          pip install -q -r requirements.txt -r requirements-talk.txt
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/DeepFilterNet
+          key: deepfilternet3-v1
+      - name: Edit the test video
+        run: python tools/talk_test.py "${{ github.event.inputs.name }}"
+      - name: Small previews
+        if: always()
+        run: |
+          cd talk_test_out || exit 0
+          for f in part*.mp4; do [ -f "$f" ] && ffmpeg -v error -y -i "$f" -vf scale=540:-2 -c:v libx264 -crf 27 -preset veryfast -c:a aac -b:a 96k "small_$f"; done; ls -la
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: talk-test
+          path: |
+            talk_test_out/small_*.mp4
+            talk_test_out/*.json
+            talk_test_out/*.jpg
+      - name: Results to branch talk-test-results (artifacts cannot be read from Claude's sandbox)
+        if: always()
+        run: |
+          cd talk_test_out || exit 0
+          git init -q -b talk-test-results . && git add small_*.mp4 *.json *.jpg 2>/dev/null || true
+          git -c user.name=bot -c user.email=bot@users.noreply.github.com commit -qm "talk test results" || exit 0
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" talk-test-results

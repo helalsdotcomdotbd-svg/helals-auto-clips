@@ -1,0 +1,28 @@
+name: TikTok login (one time)
+
+on:
+  workflow_dispatch:
+    inputs:
+      code:
+        description: "code from the address bar after Authorize (empty = print the authorize link)"
+        required: false
+        default: ""
+
+jobs:
+  login:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      APP_SECRETS: ${{ secrets.APP_SECRETS }}
+      GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+      GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+      GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+      TT_CODE: ${{ github.event.inputs.code }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -q -r requirements.txt
+      - run: python tools/tiktok_login.py

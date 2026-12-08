@@ -400,6 +400,17 @@ def redo_edits(drive, state):
     cache = {}
     for cid, c in todo:
         seg = c["seg"]
+        if seg.get("talking"):  # the teacher's own video: re-made from its saved plan
+            try:
+                import talking
+                talking.redo(drive, state, cid, c, save)
+            except Exception as ex:
+                log(f"edit {cid} failed: {ex}")
+                c["status"] = PENDING
+                tg.send_message(f"⚠️ এডিট করা যায়নি ({html.escape(str(ex))[:200]})। আবার Re-edit চাপুন।",
+                                reply_to=c.get("msg_id"))
+            save(drive, state)
+            continue
         times = (seg["start_s"], seg["end_s"], seg.get("cuts"), c.get("raw_id"))
         try:
             e = parse_edit(seg, c.get("edit_text", ""))
@@ -577,10 +588,18 @@ BD = __import__("datetime").timezone(__import__("datetime").timedelta(hours=6))
 BN_DIGITS = str.maketrans("0123456789", "০১২৩৪৫৬৭৮৯")
 
 
+def post_times():
+    """Posting times: from config, or the ones the analytics clearly found better for our audience."""
+    L = STATE.get("learnings") or {}
+    if CFG.get("learn_post_times", True) and L.get("confidence") in ("medium", "high") and len(L.get("post_times_bd") or []) == 3:
+        return L["post_times_bd"]
+    return CFG.get("post_times_bd", ["21:00"])
+
+
 def _slots(day):
     import datetime as dt
     out = []
-    for t in CFG.get("post_times_bd", ["21:00"]):
+    for t in post_times():
         h, m = map(int, t.split(":"))
         out.append(dt.datetime(day.year, day.month, day.day, h, m, tzinfo=BD))
     return sorted(out)
@@ -643,15 +662,28 @@ def pick_for_slot(state, slot):
     q = queue(state)
     if not q:
         return []
+    pri = [x for x in q if x[1].get("priority")]
+    if pri:  # a video the teacher asked to post first (e.g. a time-sensitive announcement)
+        return [pri[0]]
+    # the teacher's own videos are few: at least 2 a week (spread out, never two days running unless there are
+    # many waiting); class clips fill all the other posting times
+    own = [x for x in q if x[1]["seg"].get("talking")]
+    cls = [x for x in q if not x[1]["seg"].get("talking")]
+    if own and cls:
+        posted_own = [c.get("posted_at", 0) for c in state["clips"].values()
+                      if c["status"] == POSTED and c["seg"].get("talking")]
+        last = max(posted_own, default=0)
+        gap_h = (time.time() - last) / 3600
+        # the teacher's rule (2026-12-07): his own fresh videos must not wait in the line; one goes at the next
+        # posting time (at most one a day), class clips fill all the other times
+        own_turn = gap_h > 20
+        q = own if own_turn else cls
     want = "short" if slot.hour < 20 else "long"
     pref = [x for x in q if x[1]["seg"]["kind"] == want] or q
     # the daily analytics lesson ranks the waiting clips: the one most likely to do well goes first,
     # but nothing waits for ever: a clip approved more than 5 days ago goes before ranked ones
     from insights import queue_rank
     rank = queue_rank(state)
-    pri = [x for x in pref if x[1].get("priority")]
-    if pri:  # a video the teacher asked to post first (e.g. a time-sensitive announcement)
-        return [pri[0]]
     old = [x for x in pref if time.time() - x[1].get("approved_at", time.time()) > 5 * 86400]
     pref = old or sorted(pref, key=lambda x: rank.get(x[0], len(rank)))
     return [pref[0]]
@@ -661,8 +693,8 @@ def pick_for_slot(state, slot):
 def publish_approved(drive, state):
     import publish as pub
     pub.FB_STATE = state
-    todo = [(cid, c) for cid, c in queue(state) if c["seg"].get("post_now")]  # posted at once, no slot
-    if not todo:
+    todo = [(cid, c) for cid, c in queue(state) if c.get("now") or c["seg"].get("post_now")][:1]
+    if not todo:  # urgent "post now" / ready videos marked post_now go at once, no slot
         slot = due_slot(state)
         if not slot:
             return
@@ -714,11 +746,30 @@ def publish_approved(drive, state):
             targets.append((f"Facebook{'' if n == 0 else ' ' + str(n + 1)}", CFG["upload_to_facebook"],
                             functools.partial(pub.facebook, page=pid, publish_at=later),
                             title_alt if n else s["seo_title"], desc_alt if n else desc))
+        # the teacher (2026-12-08): the SAME videos that go to YouTube/Facebook also go to Instagram and TikTok,
+        # at the same posting time (landscape ones too, within each app's length limit)
+        secs = pub._seconds(local)
+        if secs <= 900 and CFG.get("upload_to_instagram", True):
+            # Instagram Reels: through each page that has an Instagram professional account linked
+            try:
+                for n, (pid, ig) in enumerate(pub.instagram_accounts(state).items()):
+                    targets.append((f"Instagram{'' if n == 0 else ' ' + str(n + 1)}", True,
+                                    functools.partial(pub.instagram, page=pid, ig=ig),
+                                    s["seo_title"], desc))
+            except Exception as e:
+                log(f"Instagram accounts: {e}")
+        if secs <= 600 and CFG.get("upload_to_tiktok", True) and pub.TIKTOK.get("refresh_token"):
+            targets.append(("TikTok", True, pub.tiktok, s["seo_title"], " ".join(hashtags.split()[:5])))
         for name, enabled, fn, title, text in targets:
             if not enabled or links.get(name):
                 continue
             try:
                 links[name] = fn(local, s["kind"], title, text, tags)
+                if name.startswith("Instagram") and pub.LAST_IG.get("id"):
+                    c.setdefault("ig_media", {})[name] = [pub.LAST_IG["id"], fn.keywords.get("page")]
+                if name == "YouTube" and s["kind"] == "long" and thumb:
+                    import growth
+                    growth.start_ab(drive, c, local, thumb)
                 log(f"{cid} {name} OK {links[name]}")
                 if name == "YouTube" and pub.LAST_YT.get("thumb_error"):
                     alert("yt_thumb", "YouTube-এ ভিডিও উঠেছে, কিন্তু থাম্বনেইল বসানো যায়নি। সাধারণত YouTube চ্যানেল "
@@ -739,6 +790,12 @@ def publish_approved(drive, state):
             thumb.unlink(missing_ok=True)
         later_note = f" (⏰ {delay // 60} মিনিট পরে নিজে প্রকাশ হবে)".translate(BN_DIGITS)
         done = "\n".join(f"{k}: {v}{later_note if k.startswith('Facebook ') else ''}" for k, v in links.items())
+        soft = [x for x in errors if x.startswith(("Instagram", "TikTok"))]
+        if soft and len(soft) == len(errors):  # extra platforms failed: the video is still posted, tell once
+            log("extra platforms failed: " + " | ".join(soft))
+            alert("pub_extra", "ভিডিওটা YouTube ও Facebook-এ উঠেছে, কিন্তু " + ", ".join(sorted({x.split(":")[0] for x in soft}))
+                  + "-এ যায়নি। আপনাকে কিছু করতে হবে না; Claude দেখে ঠিক করবে।", 48)
+            errors = []
         if errors:
             c["status"] = ERROR
             tg.edit_caption(c["msg_id"], caption(c, "⚠️ আপলোডে সমস্যা হয়েছে। আবার চেষ্টা করতে Approve চাপুন।"),
@@ -748,6 +805,7 @@ def publish_approved(drive, state):
         else:
             c["status"] = POSTED
             c["posted_at"] = time.time()
+            c.pop("now", None)
             drive.move(c["file_id"], "drive_posted")
             tg.edit_caption(c["msg_id"], caption(c, "✅ আপলোড হয়েছে"))
             tg.send_message("✅ আপলোড হয়েছে\n" + html.escape(done), reply_to=c["msg_id"])
@@ -773,6 +831,25 @@ def queue_reminder(drive, state):
         msg += "👉 নতুন ক্লাসের ভিডিও OBS-এর \"my editing videos\" ফোল্ডারে রাখুন, বাকি সব আমি করবো।"
     tg.send_message(msg.translate(BN_DIGITS))
     state["queue_warn_day"] = today
+    save(drive, state)
+
+
+def own_video_reminder(drive, state):
+    """Own videos (the teacher's iPhone videos) running out: one short reminder a week to shoot one."""
+    import datetime as dt
+    import talking
+    now = dt.datetime.now(BD)
+    week = now.strftime("%G-W%V")
+    if now.hour < 11 or state.get("own_remind_week") == week:
+        return
+    if not any(c["seg"].get("talking") for c in state["clips"].values()):
+        return  # the teacher has not started sending own videos yet
+    stock = sum(1 for c in state["clips"].values() if c["seg"].get("talking") and c["status"] in (APPROVED, PENDING))
+    if stock >= 2 or talking.inbox(drive):
+        return
+    tg.send_message("🎥 আপনার নিজের ভিডিও আর মাত্র " + str(stock).translate(BN_DIGITS) + "টা বাকি। সময় পেলে iPhone-এ "
+                    "২-৩ মিনিটের একটা ভিডিও করে \"Daily Videos\" ফোল্ডারে রাখুন। একটা ভিডিও থেকেই কয়েকটা পোস্ট বানাবো।")
+    state["own_remind_week"] = week
     save(drive, state)
 
 
@@ -928,11 +1005,16 @@ def cleanup_drive(drive, state):
     busy_sources |= {r.get("source_id") for r in state.get("requests", {}).values()
                      if r.get("status") in ("await", "ready", "working")}
     seen = state.setdefault("drive_seen", {})
+    kept_finals = {c.get("final_kept_id") for c in state["clips"].values() if c.get("final_kept_id")}
+    if tight:
+        kept_finals = set()
     now, freed, count, live = time.time(), 0, 0, set()
     for key, days in keep.items():
         for f in drive.list(key, video_only=True):
             live.add(f["id"])
             first = seen.setdefault(f["id"], now)
+            if f["id"] in kept_finals and now - first < CFG.get("talk_keep_days", 60) * 86400:
+                continue  # a top video: kept for a re-post with a new hook
             if now - first < days * 86400 or f["id"] in busy_sources:
                 continue
             try:
@@ -956,6 +1038,11 @@ def cleanup_drive(drive, state):
                     log(f"Cleanup: could not delete an edit copy: {e}")
                     continue
             c.pop("raw_id", None)
+    try:
+        import talking
+        talking.cleanup(drive, state)
+    except Exception as e:
+        log(f"talking cleanup failed: {e}")
     state["cleanup_at"] = now
     if count:
         log(f"Cleanup: {count} files, {freed // (1024 * 1024)} MB freed")
@@ -981,6 +1068,8 @@ KEY_RE = __import__("re").compile(r"^(AIza[\w-]{30,}|AQ\.[\w.-]{30,})$")
 def read_telegram(drive, state):
     updates = tg.get_updates(state.get("tg_offset", 0))
     for u in updates:
+        if u.get("kick"):  # the laptop just uploaded a video ("start now"), not a Telegram update
+            continue
         state["tg_offset"] = u["update_id"] + 1
         m = u.get("message") or {}
         shown = "(key)" if KEY_RE.match((m.get("text") or "").strip()) else (m.get("text") or "")[:12]
@@ -1029,15 +1118,32 @@ def read_telegram(drive, state):
             if not c or c["status"] in (POSTED, CANCELLED):
                 tg.answer(cb["id"], "এই ভিডিওর কাজ আগেই শেষ হয়েছে")
                 continue
-            if action == "ap":
+            if action == "nw":
+                c["status"] = APPROVED
+                c["approved_at"] = time.time()
+                c["now"] = True
+                tg.answer(cb["id"], "এখনই পোস্ট হচ্ছে")
+                tg.edit_caption(c["msg_id"], caption(c, "🚀 এখনই পোস্ট হচ্ছে (কয়েক মিনিট লাগবে)"))
+                import growth
+                growth.queue_quote(state, cid, c)
+            elif action == "ap":
+                import growth
+                growth.queue_quote(state, cid, c)
                 c["status"] = APPROVED
                 c["approved_at"] = time.time()
                 if c["seg"].get("post_now"):  # the teacher wants this one out right away, not in the line
                     tg.answer(cb["id"], "এখনই পোস্ট হচ্ছে")
                     tg.edit_caption(c["msg_id"], caption(c, "✅ Approve হয়েছে · কয়েক মিনিটের মধ্যে পোস্ট হচ্ছে"))
                     continue
-                pos = 1 if c.get("priority") else len(queue(state))
-                when = bn_time(next_slots(state, pos)[-1])
+                if c.get("priority"):
+                    pos = 1
+                    when = bn_time(next_slots(state, 1)[-1])
+                elif c["seg"].get("talking"):  # own videos skip the line: about one a day
+                    pos = sum(1 for _, x in queue(state) if x["seg"].get("talking"))
+                    when = bn_time(next_slots(state, min(pos, 1) + (pos - 1) * len(post_times()))[-1])
+                else:
+                    pos = len(queue(state))
+                    when = bn_time(next_slots(state, pos)[-1])
                 tg.answer(cb["id"], f"লাইনে রাখা হলো, পোস্ট হবে {when}")
                 tg.edit_caption(c["msg_id"], caption(c, f"✅ Approve হয়েছে · লাইনে {pos} নম্বর · "
                                                         f"পোস্ট হবে আনুমানিক {when}".translate(BN_DIGITS)))
@@ -1120,6 +1226,7 @@ def use_drive_gemini_key(drive):
         keys.append((os.environ.get("GEMINI_SECRET_KEY") or os.environ["GEMINI_API_KEY"]).strip())
     os.environ.setdefault("GEMINI_SECRET_KEY", os.environ.get("GEMINI_API_KEY", ""))
     GEMINI_KEYS[:] = list(dict.fromkeys(x for x in keys if x))
+    os.environ["GEMINI_ALL_KEYS"] = ",".join(GEMINI_KEYS)
     if GEMINI_KEYS:
         os.environ["GEMINI_API_KEY"] = GEMINI_KEYS[0]
 
@@ -1196,6 +1303,98 @@ def posting_watchdog(state):
                            "সুযোগ পেলেই নিজে থেকে পোস্ট হবে। বারবার এই মেসেজ এলে Claude-কে জানান।", 12)
 
 
+def laptop_kick_key(drive, state):
+    """The laptop uploader may start a run right after it uploads a video (instead of waiting for the timer):
+    it posts a tiny "kick" to the relay, signed with the relay key, which it reads from this Drive file."""
+    url = tg.relay_url()
+    if not url or state.get("kick_key_written") == url:
+        return
+    tmp = WORK / "kick.json"
+    import json
+    fid, _ = drive.read_state("laptop_kick.json")
+    drive.write_state(fid, {"url": url + "/tg", "key": tg.relay_key()}, tmp, name="laptop_kick.json")
+    state["kick_key_written"] = url
+    save(drive, state)
+
+
+def load_tiktok_login(drive):
+    """TikTok login (made once on the laptop) lives in Drive tiktok_login.json; a new refresh token is saved back."""
+    import publish as pub
+    try:
+        fid, d = drive.read_state("tiktok_login.json")
+        if d and d.get("refresh_token"):
+            pub.TIKTOK.update(d)
+            pub.TIKTOK["_fid"] = fid
+    except Exception as e:
+        log(f"TikTok login not readable: {e}")
+
+
+def save_tiktok_login(drive):
+    import publish as pub
+    if pub.TIKTOK.pop("_changed", None):
+        try:
+            data = {k: v for k, v in pub.TIKTOK.items() if not k.startswith("_")}
+            drive.write_state(pub.TIKTOK.get("_fid"), data, WORK / "tt.json", name="tiktok_login.json")
+        except Exception as e:
+            log(f"TikTok login save failed: {e}")
+
+
+def make_talking(drive, state):
+    """The teacher's own videos (urgent ones first). Several in one run while there is time."""
+    import talking
+    from common import START
+    for _ in range(4):
+        if time.time() - START > 100 * 60:
+            break
+        try:
+            if not talking.make_new(drive, state, save, alert):
+                break
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            alert("talk", f"আপনার ভিডিও এডিটে সমস্যা হয়েছে ({html.escape(str(e))[:150]})। Claude-কে জানান।", 6)
+            break
+        read_telegram(drive, state)
+        publish_approved(drive, state)  # an urgent video's "post now" pressed meanwhile
+
+
+def growth_work(state):
+    """Is a growth job due? "render" if it needs the video tools, True for light jobs, False if nothing."""
+    import datetime as dt
+    now = dt.datetime.now(BD)
+    hh, mm = map(int, CFG.get("quote_time_bd", "12:30").split(":"))
+    slot = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
+    if CFG.get("repost_top_videos", True) and now.weekday() == 2 and now.hour >= 11 \
+            and state.get("repost_week") != now.strftime("%G-W%V"):
+        return "render"
+    if (CFG.get("quote_cards", True) and slot <= now < slot + dt.timedelta(hours=6)
+            and state.get("quote_day") != now.strftime("%Y-%m-%d")
+            and any(not q.get("done") for q in state.get("quotes", []))):
+        return True
+    for c in state["clips"].values():
+        ab = c.get("ab")
+        if ab and ab.get("phase") != "done" and c["status"] == POSTED:
+            age_h = (time.time() - c.get("posted_at", time.time())) / 3600
+            step = int((age_h - 24) // 24)
+            side = ["A", "B", "B", "A"][step] if 0 <= step < 4 else ("end" if step >= 4 else None)
+            if side and (not ab.get("marks") or ab["marks"][-1][2] != side):
+                return True
+    return False
+
+
+def run_growth(drive, state):
+    import growth
+    for job in (lambda: growth.mark_top(state), lambda: growth.post_quote(drive, state, save),
+                lambda: growth.run_ab(drive, state, save),
+                lambda: growth.repost(drive, state, save, tg.send_message)):
+        try:
+            job()
+        except Exception as e:
+            log(f"growth job failed: {e}")
+    save_tiktok_login(drive)
+    save(drive, state)
+
+
 def save(drive, state):
     global _STATE_ID
     _STATE_ID = drive.write_state(_STATE_ID, state, WORK / "state.json")
@@ -1215,7 +1414,7 @@ def main():
     global STATE
     STATE = state
     if "--check" in sys.argv:
-        for job in (queue_reminder, daily_insights, cleanup_drive, gemini_health,
+        for job in (queue_reminder, own_video_reminder, daily_insights, cleanup_drive, gemini_health,
                     lambda d, s: posting_watchdog(s)):
             try:
                 if tg.CHAT_ID:
@@ -1235,9 +1434,19 @@ def main():
             log(f"Bot: @{me.get('username')}, linked chat: {'yes' if tg.CHAT_ID else 'no'}")
         except Exception as e:
             log(f"Bot check failed: {e}")
-        pending_updates = tg.get_updates(state["tg_offset"])
+        try:
+            laptop_kick_key(drive, state)
+        except Exception as e:
+            log(f"laptop kick key: {e}")
+        pending_updates = [u for u in tg.get_updates(state["tg_offset"]) if not u.get("kick")]
         log(f"Telegram updates waiting: {len(pending_updates)}")
-        busy = bool(pending_updates
+        import talking
+        waiting_talk = talking.inbox(drive) if tg.CHAT_ID else []
+        wait_until = state.get("gemini_wait_until", 0)
+        talk_waiting = any((urgent and time.time() >= wait_until - 100 * 60) or time.time() >= wait_until
+                           for _, urgent in waiting_talk)
+        growth_due = growth_work(state)
+        busy = bool(pending_updates or talk_waiting or growth_due
                     or (tg.CHAT_ID and time.time() >= state.get("gemini_wait_until", 0)
                         and drive.list("drive_inbox", video_only=True))
                     or any(c["status"] == EDIT_REQ for c in state["clips"].values())
@@ -1254,9 +1463,11 @@ def main():
                     or bool(ready_waiting(drive))
                     or any(c["seg"].get("post_now") for _, c in queue(state))
                     or (due_slot(state) and queue(state)))
-        print(f"work={'true' if busy else 'false'}")
+        talk_edit = any(c["status"] == EDIT_REQ and c["seg"].get("talking") for c in state["clips"].values())
+        talk = talk_waiting or talk_edit or growth_due == "render"
+        print(f"work={'true' if busy else 'false'} talk={'true' if talk else 'false'}")
         with open(os.environ.get("GITHUB_OUTPUT", os.devnull), "a") as f:
-            f.write(f"work={'true' if busy else 'false'}\n")
+            f.write(f"work={'true' if busy else 'false'}\ntalk={'true' if talk else 'false'}\n")
         return
 
     import analyze
@@ -1276,6 +1487,7 @@ def main():
             save(drive, state)
     analyze.TICK = tick
 
+    load_tiktok_login(drive)
     read_telegram(drive, state)
     if not tg.CHAT_ID:
         log("Waiting for the teacher to press Start in the Telegram bot.")
@@ -1293,7 +1505,10 @@ def main():
         log(f"Gemini check failed: {e}")
         gemini_ok = True
     if gemini_ok:
+        make_talking(drive, state)
         make_new(drive, state)
+        make_talking(drive, state)  # a video that arrived while the class was being made
+    run_growth(drive, state)
     make_edit_copies(drive, state)
     if gemini_ok:
         testimonial_backfill(drive, state)
@@ -1303,6 +1518,8 @@ def main():
     publish_approved(drive, state)
     redo_edits(drive, state)
     do_requests(drive, state)
+    save_tiktok_login(drive)
+    save(drive, state)
 
 
 if __name__ == "__main__":
