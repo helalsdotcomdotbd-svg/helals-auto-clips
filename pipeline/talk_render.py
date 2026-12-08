@@ -414,6 +414,38 @@ def draw_runs(d, x, y, runs, bn, en, white=WHITE, gold=GOLD, alpha=255):
         x += f.getlength(t)
 
 
+def fit_text(txt, face, size, max_w=W - 120, min_size=None):
+    """Biggest font (down to ~70%) that keeps the text inside the picture; if it still does not fit, the text
+    is split into two lines. Returns (font, [lines])."""
+    min_size = min_size or int(size * 0.7)
+    for sz in range(size, min_size - 1, -2):
+        f = font(face, sz)
+        if f.getlength(txt) <= max_w:
+            return f, [txt]
+    words = txt.split()
+    best = None
+    for k in range(1, len(words)):
+        a, b = " ".join(words[:k]), " ".join(words[k:])
+        w = max(font(face, size).getlength(a), font(face, size).getlength(b))
+        if best is None or w < best[0]:
+            best = (w, [a, b])
+    lines = best[1] if best else [txt]
+    for sz in range(size, 20, -2):
+        f = font(face, sz)
+        if max(f.getlength(x) for x in lines) <= max_w:
+            return f, lines
+    return font(face, 20), lines
+
+
+def draw_centered(d, txt, face, size, col, y, max_w=W - 120):
+    """Draws centred text that always fits; returns the extra height used by a second line."""
+    f, lines = fit_text(txt, face, size, max_w)
+    gap = int(f.size * 1.25)
+    for n, line in enumerate(lines):
+        d.text(((W - f.getlength(line)) / 2, y + n * gap), line, font=f, fill=col)
+    return gap * (len(lines) - 1)
+
+
 def wrap_runs(text, bn, en, max_w):
     """Split a caption into lines that fit max_w (by words)."""
     words, lines, cur = text.split(), [], ""
@@ -644,7 +676,7 @@ class Graphics:
             for txt, f, col, y in ((self.plan.get("intro_title_bn", ""), font(FB, 72), WHITE, 1010),
                                    (self.plan.get("intro_sub_bn", ""), font(FS, 46), GOLD, 1115)):
                 if txt:
-                    d.text(((W - f.getlength(txt)) / 2, y + dy), txt, font=f, fill=col + (a,))
+                    draw_centered(d, txt, f.path, f.size, col + (a,), y + dy)
         if t > INTRO - 0.25:
             k = 1 - ease((t - (INTRO - 0.25)) / 0.25)
             im.putalpha(im.getchannel("A").point(lambda v: int(v * k)))
@@ -658,9 +690,9 @@ class Graphics:
         dy = int(30 * (1 - ease((t - 0.2) / 0.4)))
         t1 = self.plan.get("end_title_bn") or "নতুন ব্যাচে ভর্তি চলছে"
         t2 = self.plan.get("end_sub_bn") or "আজই WhatsApp করুন"
-        for txt, f, col, y in ((t1, font(FB, 78), WHITE, 700), (t2, font(FS, 48), GOLD, 815)):
-            if a > 0:
-                d.text(((W - f.getlength(txt)) / 2, y + dy), txt, font=f, fill=col + (a,))
+        if a > 0:
+            extra = draw_centered(d, t1, FB, 78, WHITE + (a,), 700 + dy)
+            draw_centered(d, t2, FS, 48, GOLD + (a,), 815 + extra + dy)
         if t > 0.6:
             f = font(FB, 50)
             txt = "WhatsApp: +880 1305-447163"

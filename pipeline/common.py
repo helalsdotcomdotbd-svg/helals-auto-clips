@@ -90,4 +90,10 @@ def fix_brand_seg(seg):
             seg[k] = fix_brand(v)
         elif isinstance(v, list) and all(isinstance(x, str) for x in v):
             seg[k] = [fix_brand(x) for x in v]
+    for k in ("tags", "hashtags"):  # only Bangla or English: the AI once added a Hindi (Devanagari) tag
+        if isinstance(seg.get(k), list):
+            seg[k] = [x for x in seg[k] if isinstance(x, str) and not _OTHER_SCRIPT.search(x)]
     return seg
+
+
+_OTHER_SCRIPT = _re.compile(r"[^\u0000-\u024F\u0980-\u09FF\u2000-\u206F\u200c\u200d\s]")
