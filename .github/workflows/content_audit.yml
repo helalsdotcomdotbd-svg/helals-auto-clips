@@ -1,0 +1,38 @@
+name: Content audit (read-only)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["claude/**"]
+    paths: [".content_audit_trigger"]
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+      GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+      GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+      FB_PAGE_ID: ${{ secrets.FB_PAGE_ID }}
+      FB_PAGE_TOKEN: ${{ secrets.FB_PAGE_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -q -r requirements.txt
+      - name: List all content (read-only)
+        run: python tools/content_audit.py 2>&1 | tee audit_log.txt
+      - name: Save on branch audit-results
+        if: always()
+        run: |
+          git config user.name "content-audit"; git config user.email "actions@users.noreply.github.com"
+          mkdir -p /tmp/a && cp -r audit audit_log.txt /tmp/a/ 2>/dev/null || true
+          git checkout --orphan audit-results
+          git rm -rq --cached . ; rm -rf ./* .github .gitignore 2>/dev/null || true
+          cp -r /tmp/a/* .
+          git add -A && git commit -qm "content audit" && git push -f origin audit-results
