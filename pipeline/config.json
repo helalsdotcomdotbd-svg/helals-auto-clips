@@ -110,5 +110,17 @@
   "repost_top_videos": true,
   "hold_until": {
     "r2612071710": "2026-12-08 19:00"
-  }
+  },
+  "mark_posted": {
+    "2611242013r6": {
+      "YouTube": "https://youtube.com/shorts/sCe_WPlvvNQ",
+      "Facebook": "https://facebook.com/reel/1445932767703466",
+      "Facebook 2": "https://facebook.com/reel/1123049274034140",
+      "Instagram": "https://www.instagram.com/reel/DgsIvF2Sw6Y/",
+      "TikTok": "tiktok:v_inbox_file~v2.7716927959895132181"
+    }
+  },
+  "force_approve": [
+    "r2612071710"
+  ]
 }

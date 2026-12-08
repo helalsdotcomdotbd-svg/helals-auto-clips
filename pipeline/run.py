@@ -690,9 +690,39 @@ def pick_for_slot(state, slot):
 
 
 # ---------- publishing ----------
+def apply_fixes(state):
+    """One-off corrections from config: clips already posted whose state was lost, and clips the teacher approved
+    whose Approve press was lost (they are posted at once)."""
+    done = state.setdefault("fixes_done", [])
+    for cid, links in CFG.get("mark_posted", {}).items():
+        c = state["clips"].get(cid)
+        if c and f"posted:{cid}" not in done:
+            c.setdefault("links", {}).update(links)
+            c["status"] = POSTED
+            c["posted_at"] = time.time()
+            done.append(f"posted:{cid}")
+            log(f"{cid} marked as posted (fix)")
+    for cid in CFG.get("force_approve", []):
+        c = state["clips"].get(cid)
+        if c and f"approve:{cid}" not in done and c["status"] in (PENDING, APPROVED, ERROR):
+            c["status"] = APPROVED
+            c["seg"]["post_now"] = True
+            c.setdefault("approved_at", time.time())
+            done.append(f"approve:{cid}")
+            log(f"{cid} approved (fix)")
+
+
+def _tg_safe(fn, *a, **k):
+    try:
+        return fn(*a, **k)
+    except Exception as e:  # a Telegram hiccup must never lose what was just posted
+        log(f"Telegram failed: {e}")
+
+
 def publish_approved(drive, state):
     import publish as pub
     pub.FB_STATE = state
+    apply_fixes(state)
     todo = [(cid, c) for cid, c in queue(state) if c.get("now") or c["seg"].get("post_now")][:1]
     if not todo:  # urgent "post now" / ready videos marked post_now go at once, no slot
         slot = due_slot(state)
@@ -798,17 +828,22 @@ def publish_approved(drive, state):
             errors = []
         if errors:
             c["status"] = ERROR
-            tg.edit_caption(c["msg_id"], caption(c, "⚠️ আপলোডে সমস্যা হয়েছে। আবার চেষ্টা করতে Approve চাপুন।"),
-                            tg.buttons(cid))
-            tg.send_message("⚠️ " + html.escape("\n".join(errors))[:1500] + ("\n\n" + done if done else ""),
-                            reply_to=c["msg_id"])
+            save(drive, state)
+            _tg_safe(tg.edit_caption, c["msg_id"], caption(c, "⚠️ আপলোডে সমস্যা হয়েছে। আবার চেষ্টা করতে Approve চাপুন।"),
+                     tg.buttons(cid))
+            _tg_safe(tg.send_message, "⚠️ " + html.escape("\n".join(errors))[:1500] + ("\n\n" + done if done else ""),
+                     reply_to=c["msg_id"])
         else:
             c["status"] = POSTED
             c["posted_at"] = time.time()
             c.pop("now", None)
-            drive.move(c["file_id"], "drive_posted")
-            tg.edit_caption(c["msg_id"], caption(c, "✅ আপলোড হয়েছে"))
-            tg.send_message("✅ আপলোড হয়েছে\n" + html.escape(done), reply_to=c["msg_id"])
+            save(drive, state)  # first: so a later hiccup can never make the same video go out twice
+            try:
+                drive.move(c["file_id"], "drive_posted")
+            except Exception as e:
+                log(f"move to posted failed: {e}")
+            _tg_safe(tg.edit_caption, c["msg_id"], caption(c, "✅ আপলোড হয়েছে"))
+            _tg_safe(tg.send_message, "✅ আপলোড হয়েছে\n" + html.escape(done), reply_to=c["msg_id"])
         save(drive, state)
 
 
@@ -1446,6 +1481,7 @@ def main():
         talk_waiting = any((urgent and time.time() >= wait_until - 100 * 60) or time.time() >= wait_until
                            for _, urgent in waiting_talk)
         growth_due = growth_work(state)
+        apply_fixes(state)  # only to see if there is work; the real change is saved by the full run
         busy = bool(pending_updates or talk_waiting or growth_due
                     or (tg.CHAT_ID and time.time() >= state.get("gemini_wait_until", 0)
                         and drive.list("drive_inbox", video_only=True))
