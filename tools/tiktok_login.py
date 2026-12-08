@@ -14,7 +14,12 @@ from common import WORK  # noqa: E402
 from drive import Drive  # noqa: E402
 
 drive = Drive()
-_, app = drive.read_state("tiktok_app.json")
+app_id, app = drive.read_state("tiktok_app.json")
+if os.environ.get("TT_APP", "").strip():  # one-time: app keys passed in, saved to Drive (never printed)
+    import json
+    app = json.loads(os.environ["TT_APP"])
+    drive.write_state(app_id, app, WORK / "tt_app.json", name="tiktok_app.json")
+    print("Saved tiktok_app.json")
 if not app.get("client_key"):
     sys.exit("Drive tiktok_app.json missing")
 code = (sys.argv[1] if len(sys.argv) > 1 else os.environ.get("TT_CODE", "")).strip()

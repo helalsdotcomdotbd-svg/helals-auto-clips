@@ -7,6 +7,10 @@ on:
         description: "code from the address bar after Authorize (empty = print the authorize link)"
         required: false
         default: ""
+      app:
+        description: "one time only: TikTok app keys JSON {client_key, client_secret, redirect_uri}"
+        required: false
+        default: ""
 
 jobs:
   login:
@@ -18,7 +22,12 @@ jobs:
       GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
       GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
       TT_CODE: ${{ github.event.inputs.code }}
+      TT_APP: ${{ github.event.inputs.app }}
     steps:
+      - name: Hide keys in log
+        run: |
+          S=$(echo "$TT_APP" | python3 -c "import sys,json;t=sys.stdin.read().strip();print(json.loads(t).get('client_secret','') if t else '')")
+          [ -n "$S" ] && echo "::add-mask::$S" || true
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
