@@ -18,7 +18,7 @@ jobs:
       GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
       FB_PAGE_ID: ${{ secrets.FB_PAGE_ID }}
       FB_PAGE_TOKEN: ${{ secrets.FB_PAGE_TOKEN }}
-      SKIP_YT: "1"
+      IG_LIMIT: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -27,7 +27,7 @@ jobs:
           cache: pip
       - run: pip install -q -r requirements.txt
       - name: Hide approved items
-        run: python tools/content_cleanup.py 2>&1 | tee cleanup_log.txt
+        run: python tools/ig_delete.py 2>&1 | tee cleanup_log.txt
       - name: Save log on branch cleanup-results
         if: always()
         run: |
