@@ -1,0 +1,37 @@
+name: Content cleanup (hide approved items)
+
+on:
+  push:
+    branches: ["claude/**"]
+    paths: [".content_cleanup_trigger"]
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    env:
+      APP_SECRETS: ${{ secrets.APP_SECRETS }}
+      GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+      GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+      GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+      FB_PAGE_ID: ${{ secrets.FB_PAGE_ID }}
+      FB_PAGE_TOKEN: ${{ secrets.FB_PAGE_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -q -r requirements.txt
+      - name: Hide approved items
+        run: python tools/content_cleanup.py 2>&1 | tee cleanup_log.txt
+      - name: Save log on branch cleanup-results
+        if: always()
+        run: |
+          git config user.name "content-cleanup"; git config user.email "actions@users.noreply.github.com"
+          cp cleanup_log.txt /tmp/
+          git checkout --orphan cleanup-results
+          git rm -rq --cached . ; rm -rf ./* .github .gitignore 2>/dev/null || true
+          cp /tmp/cleanup_log.txt . && git add cleanup_log.txt && git commit -qm "cleanup log" && git push -f origin cleanup-results
