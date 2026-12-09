@@ -18,6 +18,7 @@ jobs:
       GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
       FB_PAGE_ID: ${{ secrets.FB_PAGE_ID }}
       FB_PAGE_TOKEN: ${{ secrets.FB_PAGE_TOKEN }}
+      SKIP_YT: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

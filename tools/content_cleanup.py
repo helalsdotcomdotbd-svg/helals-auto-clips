@@ -38,7 +38,7 @@ try:
     except Exception as e:
         print("scope check failed", e)
     yt = build("youtube", "v3", credentials=creds, cache_discovery=False)
-    for privacy in ("unlisted", "private"):
+    for privacy in ([] if os.environ.get("SKIP_YT") else ["unlisted", "private"]):
         for vid in A.get(f"youtube_{privacy}", []):
             try:
                 print(f"YT {vid}: {yt_set(yt, vid, privacy)}", flush=True)
@@ -51,7 +51,7 @@ from publish import page_token  # noqa: E402
 for pid in A.get("facebook_hide", []):
     try:
         pt = page_token({}, pid.split("_")[0])
-        r = requests.post(f"{FB}/{pid}", data={"is_hidden": "true", "access_token": pt}, timeout=60).json()
+        r = requests.post(f"{FB}/{pid}", data={"is_published": "false", "access_token": pt}, timeout=60).json()
         print(f"FB {pid}: {r}")
     except Exception as e:
         print(f"FB {pid}: FAIL {e}")
