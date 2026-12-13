@@ -245,6 +245,27 @@ def relay():
 
 check("Button relay (Cloudflare)", relay)
 
+
+def kick_ua():
+    """The laptop's "start now" kick got 403: is it the key or Cloudflare refusing Python's default name?
+    A wrong key is sent on purpose, so nothing starts: the worker answers "forbidden", Cloudflare a 1010 page."""
+    import urllib.request, urllib.error
+    out = []
+    for ua in (None, "HELAL-laptop-uploader/1.0"):
+        h = {"Content-Type": "application/json", "X-Telegram-Bot-Api-Secret-Token": "wrong"}
+        if ua:
+            h["User-Agent"] = ua
+        req = urllib.request.Request(CFG["relay_url"] + "/tg", data=b'{"update_id":0}', headers=h, method="POST")
+        try:
+            r = urllib.request.urlopen(req, timeout=30)
+            out.append(f"{ua or 'default'}: {r.status} {r.read()[:80]}")
+        except urllib.error.HTTPError as e:
+            out.append(f"{ua or 'default'}: {e.code} {e.read()[:120]}")
+    return " | ".join(out)
+
+
+check("Laptop kick through relay (wrong key on purpose)", kick_ua)
+
 # ---------- TikTok ----------
 if drive:
     def tt():
