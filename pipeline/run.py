@@ -1388,10 +1388,35 @@ def save_tiktok_login(drive):
             log(f"TikTok login save failed: {e}")
 
 
+def talk_requeue(drive, state):
+    """Own videos named in config "talk_redo" are edited once more from the original (e.g. 2026-12-13: a class video
+    was blurred; with the new scene check it is shown whole and sharp). The earlier clips of that video that are not
+    posted yet are cancelled. Urgent videos go back to the urgent folder (the result returns to the laptop)."""
+    done = state.setdefault("talk_redone", [])
+    names = [n for n in CFG.get("talk_redo", []) if n not in done]
+    if not names:
+        return
+    for f in drive.list("drive_processed", video_only=True):
+        if f["name"] not in names:
+            continue
+        old = [c for c in state["clips"].values() if c.get("source_name") == f["name"] and c.get("talking")]
+        urgent = any(c.get("urgent") for c in old) or not old
+        for c in old:
+            if c["status"] not in (POSTED, CANCELLED):
+                c["status"] = CANCELLED
+        state.get("sources", {}).pop(f["id"], None)
+        state.get("talk_started", {}).pop(f["id"], None)
+        drive.move(f["id"], "drive_urgent" if urgent else "drive_talk_inbox")
+        log(f"Own video back for a new edit: {f['name']} ({len(old)} earlier clips cancelled)")
+    done.extend(names)
+    save(drive, state)
+
+
 def make_talking(drive, state):
     """The teacher's own videos (urgent ones first). Several in one run while there is time."""
     import talking
     from common import START
+    talk_requeue(drive, state)
     for _ in range(4):
         if time.time() - START > 100 * 60:
             break
@@ -1514,7 +1539,9 @@ def main():
                     or any(c["seg"].get("post_now") for _, c in queue(state))
                     or (due_slot(state) and queue(state)))
         talk_edit = any(c["status"] == EDIT_REQ and c["seg"].get("talking") for c in state["clips"].values())
-        talk = talk_waiting or talk_edit or growth_due == "render"
+        redo_talk = any(n not in state.get("talk_redone", []) for n in CFG.get("talk_redo", []))
+        busy = busy or redo_talk
+        talk = talk_waiting or talk_edit or growth_due == "render" or redo_talk
         print(f"work={'true' if busy else 'false'} talk={'true' if talk else 'false'}")
         with open(os.environ.get("GITHUB_OUTPUT", os.devnull), "a") as f:
             f.write(f"work={'true' if busy else 'false'}\ntalk={'true' if talk else 'false'}\n")

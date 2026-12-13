@@ -159,11 +159,87 @@ def color_filter(src: Path):
     return ""
 
 
-def prepare(src: Path, voice_wav: Path, out: Path):
+def _segmenter():
+    import mediapipe as mp
+    from mediapipe.tasks.python import BaseOptions, vision
+    model = WORK / "selfie_segmenter.tflite"
+    if not model.exists():
+        import requests
+        model.write_bytes(requests.get(Blur.MODEL_URL, timeout=120).content)
+    opts = vision.ImageSegmenterOptions(base_options=BaseOptions(model_asset_path=str(model)),
+                                        output_confidence_masks=True, running_mode=vision.RunningMode.IMAGE)
+    return mp, vision.ImageSegmenter.create_from_options(opts)
+
+
+def scene(src: Path, samples=9):
+    """What kind of video is this? The teacher (2026-12-13): a class recording (students, a shared PDF/screen) must
+    NEVER be blurred - the blur hid the students, the PDF and his own face. Only a real talking-head shot (one person
+    big in the picture) gets the background blur, the slow zoom and the 9:16 crop; anything else is shown whole
+    (fitted into the 9:16 frame on the brand background), sharp, without zoom.
+    Returns {"talking_head": bool, "person": median share of the 9:16 picture that is a person, "landscape": bool}."""
+    r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                        "stream=width,height:stream_side_data=rotation:format=duration", "-of", "json", str(src)],
+                       capture_output=True, text=True)
+    info = json.loads(r.stdout or "{}")
+    st = (info.get("streams") or [{}])[0]
+    w, h = int(st.get("width") or 0), int(st.get("height") or 0)
+    rot = abs(int(float(((st.get("side_data_list") or [{}])[0]).get("rotation", 0) or 0)))
+    if rot in (90, 270):
+        w, h = h, w
+    landscape = w > h
+    dur = float((info.get("format") or {}).get("duration") or 0)
+    out = {"talking_head": not landscape, "person": None, "landscape": landscape}
+    if not dur or not w:
+        return out
+    try:
+        mp, seg = _segmenter()
+    except Exception as e:
+        log(f"  scene check: no person detector ({e}); {'portrait' if not landscape else 'landscape'} -> "
+            f"{'talking head' if not landscape else 'shown whole, no blur'}")
+        return out
+    import cv2
+    shares = []
+    for k in range(samples):
+        t = dur * (k + 0.5) / samples
+        fr = subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{t:.2f}", "-i", str(src), "-frames:v", "1",
+                             "-vf", "scale=360:-2", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+                            capture_output=True, timeout=300).stdout
+        if not fr:
+            continue
+        sw = 360
+        sh = len(fr) // (sw * 3)
+        if sh <= 0:
+            continue
+        img = np.frombuffer(fr[:sw * sh * 3], np.uint8).reshape(sh, sw, 3)
+        cw = min(sw, int(sh * 9 / 16))  # the part a 9:16 crop would show
+        x0 = (sw - cw) // 2
+        crop = np.ascontiguousarray(img[:, x0:x0 + cw])
+        crop = cv2.resize(crop, (256, 456), interpolation=cv2.INTER_AREA)
+        m = seg.segment(mp.Image(image_format=mp.ImageFormat.SRGB, data=crop)).confidence_masks[0].numpy_view()
+        m = m[..., 0] if m.ndim == 3 else m
+        shares.append(float((m > 0.5).mean()))
+    try:
+        seg.close()
+    except Exception:
+        pass
+    if shares:
+        out["person"] = round(float(np.median(shares)), 3)
+        out["talking_head"] = out["person"] >= float(CFG.get("talk_head_min_person", 0.18))
+    log(f"  scene check: person share {out['person']} landscape={landscape} -> "
+        f"{'talking head (blur + zoom)' if out['talking_head'] else 'class/screen video: shown whole, no blur, no zoom'}")
+    return out
+
+
+def prepare(src: Path, voice_wav: Path, out: Path, fit=False):
     """Full-length 1080x1920 30 fps copy with the clean voice. Everything else is made from this file
-    (it is also kept in Drive for re-edits and re-posts)."""
-    vf = (color_filter(src) + "fps=30,scale=1080:1920:force_original_aspect_ratio=increase:flags=bicubic,"
-          "crop=1080:1920,eq=contrast=1.04:saturation=1.07:brightness=0.01,setsar=1,format=yuv420p")
+    (it is also kept in Drive for re-edits and re-posts). fit=True: the whole picture is kept (no crop),
+    centred on the brand background (class recordings, screen shares)."""
+    bg = CFG.get("colors", {}).get("background", "#143F24").lstrip("#")
+    frame = ("scale=1080:1920:force_original_aspect_ratio=decrease:flags=bicubic,"
+             f"pad=1080:1920:(ow-iw)/2:(oh-ih)/2:color=0x{bg}" if fit else
+             "scale=1080:1920:force_original_aspect_ratio=increase:flags=bicubic,crop=1080:1920")
+    vf = (color_filter(src) + "fps=30," + frame +
+          ",eq=contrast=1.04:saturation=1.07:brightness=0.01,setsar=1,format=yuv420p")
     try:
         run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", src, "-i", voice_wav, "-map", "0:v:0",
              "-map", "1:a:0", "-vf", vf, "-c:v", "libx264", "-preset", "veryfast", "-crf", 19, "-c:a", "aac",
@@ -877,6 +953,9 @@ def render(prep: Path, voice_wav: Path, chunks, plan: dict, keep, out: Path, par
         for a, n, z in fr:
             for k in range(n):
                 f = reader.get(a + k)
+                if CFG.get("talk_no_zoom"):  # class / screen video: the whole picture stays visible
+                    yield blur(f)
+                    continue
                 zz = z + 0.010 * (k / FPS)
                 yield blur(zoom_frame(f, zz))
     try:
