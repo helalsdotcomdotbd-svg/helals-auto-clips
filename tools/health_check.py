@@ -99,6 +99,15 @@ if state:
     recent = sorted(((v if isinstance(v, (int, float)) else 0), k) for k, v in al.items())[-10:]
     say("  recent alerts:", [(k, ago(v)) for v, k in recent])
     say("  state keys:", sorted(state)[:80])
+    L = state.get("learnings") or {}
+    say(f"  learnings confidence={L.get('confidence')} post_times_bd={L.get('post_times_bd')}")
+    posted_all = sorted((c.get("posted_at", 0), cid, c) for cid, c in clips.items() if c.get("status") == "posted")
+    for t, cid, c in posted_all[-14:]:
+        say(f"  posted-at {time.strftime('%Y-%m-%d %H:%M', time.gmtime(t + 6 * 3600))} BD {cid} kind={c['seg'].get('kind')}"
+            f" talking={bool(c['seg'].get('talking'))} errors={json.dumps(c.get('errors', ''), ensure_ascii=False)[:160]}")
+    for cid, c in clips.items():
+        if c["seg"].get("talking") and c.get("status") != "posted":
+            say(f"  own video {cid} status={c.get('status')} title={c['seg'].get('title_bn', '')[:50]}")
 
 # ---------- inbox videos: can ffmpeg read them? ----------
 if drive:
