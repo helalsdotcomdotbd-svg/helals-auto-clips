@@ -229,11 +229,38 @@ def instagram_numbers(media_id, page):
     return out
 
 
+def _ig_copy(video: Path) -> Path:
+    """Instagram refuses big files ("ProcessingFailedError" for our long class videos and the 298 MB Quran video).
+    A video over 100 MB gets a smaller Instagram-only copy: H.264 + AAC 48 kHz, max 1920 px, 30 fps, under ~200 MB."""
+    import subprocess
+    size = video.stat().st_size
+    if size <= 100 * 1024 * 1024:
+        return video
+    secs = max(_seconds(video), 1.0)
+    vk = int(max(1200, min(6000, 200 * 8 * 1024 / secs - 128)))  # kbit/s that keeps the file near 200 MB
+    out = video.with_name(video.stem + "_ig.mp4")
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", str(video),
+                    "-vf", "scale='if(gt(iw,ih),min(1920,iw),-2)':'if(gt(iw,ih),-2,min(1920,ih))',fps=30,format=yuv420p",
+                    "-c:v", "libx264", "-preset", "veryfast", "-profile:v", "high", "-b:v", f"{vk}k",
+                    "-maxrate", f"{int(vk * 1.5)}k", "-bufsize", f"{vk * 2}k",
+                    "-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2", "-movflags", "+faststart",
+                    str(out)], check=True)
+    return out
+
+
 def instagram(video: Path, kind: str, title: str, description: str, tags=None, page: str = "", ig: str = ""):
     """Post a Reel (vertical video). Resumable upload of the local file, then publish when Instagram is ready."""
+    small = _ig_copy(video)
+    try:
+        return _instagram(small, caption=(title + "\n\n" + description)[:2150], page=page, ig=ig)
+    finally:
+        if small != video:
+            small.unlink(missing_ok=True)
+
+
+def _instagram(video: Path, caption: str, page: str, ig: str):
     import time
     token = page_token(FB_STATE, page)
-    caption = (title + "\n\n" + description)[:2150]
     r = requests.post(f"{FB_API}/{ig}/media", data={"media_type": "REELS", "upload_type": "resumable",
                                                     "caption": caption, "share_to_feed": "true",
                                                     "access_token": token}, timeout=60)

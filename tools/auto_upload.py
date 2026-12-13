@@ -164,6 +164,8 @@ class Uploader:
             k = json.loads(buf.getvalue().decode("utf-8"))
             req = urllib.request.Request(k["url"], data=json.dumps({"update_id": 0, "kick": "upload"}).encode(),
                                          headers={"Content-Type": "application/json",
+                                                  # Cloudflare refuses Python's default "Python-urllib" name (403)
+                                                  "User-Agent": "HELAL-laptop-uploader/1.0",
                                                   "X-Telegram-Bot-Api-Secret-Token": k["key"]}, method="POST")
             urllib.request.urlopen(req, timeout=30).read()
             log("Cloud told to start now")

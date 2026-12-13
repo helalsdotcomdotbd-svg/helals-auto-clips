@@ -99,6 +99,15 @@ if state:
     recent = sorted(((v if isinstance(v, (int, float)) else 0), k) for k, v in al.items())[-10:]
     say("  recent alerts:", [(k, ago(v)) for v, k in recent])
     say("  state keys:", sorted(state)[:80])
+    L = state.get("learnings") or {}
+    say(f"  learnings confidence={L.get('confidence')} post_times_bd={L.get('post_times_bd')}")
+    posted_all = sorted((c.get("posted_at", 0), cid, c) for cid, c in clips.items() if c.get("status") == "posted")
+    for t, cid, c in posted_all[-14:]:
+        say(f"  posted-at {time.strftime('%Y-%m-%d %H:%M', time.gmtime(t + 6 * 3600))} BD {cid} kind={c['seg'].get('kind')}"
+            f" talking={bool(c['seg'].get('talking'))} errors={json.dumps(c.get('errors', ''), ensure_ascii=False)[:160]}")
+    for cid, c in clips.items():
+        if c["seg"].get("talking") and c.get("status") != "posted":
+            say(f"  own video {cid} status={c.get('status')} title={c['seg'].get('title_bn', '')[:50]}")
 
 # ---------- inbox videos: can ffmpeg read them? ----------
 if drive:
@@ -235,6 +244,27 @@ def relay():
 
 
 check("Button relay (Cloudflare)", relay)
+
+
+def kick_ua():
+    """The laptop's "start now" kick got 403: is it the key or Cloudflare refusing Python's default name?
+    A wrong key is sent on purpose, so nothing starts: the worker answers "forbidden", Cloudflare a 1010 page."""
+    import urllib.request, urllib.error
+    out = []
+    for ua in (None, "HELAL-laptop-uploader/1.0"):
+        h = {"Content-Type": "application/json", "X-Telegram-Bot-Api-Secret-Token": "wrong"}
+        if ua:
+            h["User-Agent"] = ua
+        req = urllib.request.Request(CFG["relay_url"] + "/tg", data=b'{"update_id":0}', headers=h, method="POST")
+        try:
+            r = urllib.request.urlopen(req, timeout=30)
+            out.append(f"{ua or 'default'}: {r.status} {r.read()[:80]}")
+        except urllib.error.HTTPError as e:
+            out.append(f"{ua or 'default'}: {e.code} {e.read()[:120]}")
+    return " | ".join(out)
+
+
+check("Laptop kick through relay (wrong key on purpose)", kick_ua)
 
 # ---------- TikTok ----------
 if drive:

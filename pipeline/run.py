@@ -591,9 +591,23 @@ BN_DIGITS = str.maketrans("0123456789", "০১২৩৪৫৬৭৮৯")
 def post_times():
     """Posting times: from config, or the ones the analytics clearly found better for our audience."""
     L = STATE.get("learnings") or {}
-    if CFG.get("learn_post_times", True) and L.get("confidence") in ("medium", "high") and len(L.get("post_times_bd") or []) == 3:
-        return L["post_times_bd"]
-    return CFG.get("post_times_bd", ["21:00"])
+    conf = CFG.get("post_times_bd", ["21:00"])
+    learned = L.get("post_times_bd") or []
+    if not (CFG.get("learn_post_times", True) and L.get("confidence") in ("medium", "high") and len(learned) == 3):
+        return conf
+    # the teacher chose how MANY posts a day (4 on 2026-12-07); the analytics only move the times. Before
+    # 2026-12-13 the 3 learned times replaced all 4 and one daily post was silently lost: keep the learned
+    # times and fill up with the teacher's times that are at least 2 hours away from them
+    def mins(t):
+        h, m = map(int, t.split(":"))
+        return h * 60 + m
+    out = list(learned)
+    for t in conf:
+        if len(out) >= len(conf):
+            break
+        if all(abs(mins(t) - mins(x)) >= 120 for x in out):
+            out.append(t)
+    return sorted(out)
 
 
 def _slots(day):
