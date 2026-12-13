@@ -74,8 +74,12 @@ def render_clip(drive, c, prep: Path, voice: Path, out: Path):
     keep = [i for i in range(len(t["chunks"])) if i not in set(plan.get("drop", []))]
     pplan = _part_plan(plan, t["part"]) if t.get("part") else plan
     pplan = {**pplan, "no_music": t.get("no_music", False)}
-    if t.get("no_blur") is not None:
-        CFG["talk_background_blur"] = not t["no_blur"]
+    # set for every clip (CFG is shared by all clips of one run): blur/zoom only for a real talking-head shot
+    CFG.setdefault("_talk_blur_default", CFG.get("talk_background_blur", True))
+    head = (t.get("scene") or {}).get("talking_head", True)
+    no_blur = t["no_blur"] if t.get("no_blur") is not None else not head
+    CFG["talk_background_blur"] = CFG["_talk_blur_default"] and not no_blur
+    CFG["talk_no_zoom"] = not head
     part = (t["part"]["first"], t["part"]["last"]) if t.get("part") else None
     tl = tr.render(prep, voice, t["chunks"], pplan, keep, out, part)
     seg = c["seg"]
@@ -180,17 +184,19 @@ def make_new(drive, state, save, alert):
     started = state.setdefault("talk_started", {})
     try:
         info = started.get(v["id"])
-        if info and info.get("prep_id"):  # cleaned + prepared before (Gemini was busy then): reuse it
+        if info and info.get("prep_id") and info.get("scene"):  # cleaned + prepared before (Gemini was busy): reuse
             drive.download(info["prep_id"], prep)
             _voice_from_prep(prep, voice)
             prep_id = info["prep_id"]
+            sc = info["scene"]
         else:
             drive.download(v["id"], src)
+            sc = tr.scene(src)
             tr.clean_voice(src, voice)
-            tr.prepare(src, voice, prep)
+            tr.prepare(src, voice, prep, fit=not sc["talking_head"])
             src.unlink(missing_ok=True)
             prep_id = drive.upload(prep, "drive_edit_copies", "video/mp4")
-            started[v["id"]] = {"prep_id": prep_id, "at": time.time()}
+            started[v["id"]] = {"prep_id": prep_id, "at": time.time(), "scene": sc}
             save(drive, state)
         chunks = tr.speech_chunks(voice)
         if not chunks:
@@ -226,7 +232,8 @@ def make_new(drive, state, save, alert):
         for n, part in enumerate(parts, 1):
             cid = f"t{stamp}{n:02d}"
             seg = _seg_from_plan(plan, part)
-            seg["talk"] = {"chunks": chunks, "words": wkeys, "plan": json.loads(json.dumps(plan)), "part": part}
+            seg["talk"] = {"chunks": chunks, "words": wkeys, "plan": json.loads(json.dumps(plan)), "part": part,
+                           "scene": sc}
             c = {"seg": seg, "source_id": v["id"], "source_name": v["name"], "created": time.strftime("%Y-%m-%d"),
                  "talking": True, "urgent": urgent, "talk_prep_id": prep_id}
             try:
