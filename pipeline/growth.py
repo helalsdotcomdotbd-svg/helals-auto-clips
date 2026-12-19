@@ -202,7 +202,8 @@ def repost(drive, state, save, send_message):
     stats = state.get("stats", {})
     cands = []
     for cid, c in state["clips"].items():
-        if c["status"] != "posted" or c.get("reposted") or c.get("repost_of") or not c.get("keep_final"):
+        if c["status"] != "posted" or c.get("reposted") or c.get("repost_of") or not c.get("keep_final") \
+                or c["seg"].get("student_video"):  # the re-hook prompt speaks about the teacher's own words
             continue
         age = (time.time() - c.get("posted_at", time.time())) / 86400
         if age < 30:

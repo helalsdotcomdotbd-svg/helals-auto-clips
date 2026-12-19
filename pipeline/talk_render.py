@@ -682,8 +682,10 @@ class Graphics:
         mark = mark.resize((int(120 * mark.width / mark.height), 120), Image.LANCZOS)
         card.alpha_composite(mark, (34, 25))
         x = 46 + mark.width
-        d.text((x, 18), CFG.get("talk_name_bn", "হেলাল উদ্দিন"), font=f1, fill=WHITE)
-        d.text((x, 102), CFG.get("talk_role_en", "Founder, HELAL'S English Centre"), font=f2, fill=GOLD)
+        # a student's video names the student (or "আমাদের শিক্ষার্থী"), never the teacher
+        d.text((x, 18), self.plan.get("lower_name_bn") or CFG.get("talk_name_bn", "হেলাল উদ্দিন"), font=f1, fill=WHITE)
+        d.text((x, 102), self.plan.get("lower_role_en") or CFG.get("talk_role_en", "Founder, HELAL'S English Centre"),
+               font=f2, fill=GOLD)
         return card
 
     def _hook_words(self, text):

@@ -3,6 +3,7 @@ Sends NEW videos from the watched folders to Google Drive "HELAL Auto Clips", wh
   - class recordings (OBS folder)              -> 1_Upload_Videos_Here
   - the teacher's own iPhone videos            -> 9_My_Own_Videos
   - URGENT own videos (the "জরুরি" sub-folder)  -> 10_Urgent_Videos  (checked every minute, edited first)
+  - students' WhatsApp practice videos ("ছাত্রদের ভিডিও" sub-folder) -> 12_Student_Videos
 Finished urgent videos are downloaded back into "জরুরি\\এডিট করা".
 After an upload the cloud is told to start at once (a tiny signed "kick" through the relay).
 

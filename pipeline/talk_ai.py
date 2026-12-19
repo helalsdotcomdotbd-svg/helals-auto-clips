@@ -15,6 +15,14 @@ for work and daily life. The teacher records himself on his iPhone, speaking to 
 (sometimes with English sentences). Sometimes the topic is Islamic (e.g. Quran recitation classes)."""
 
 
+STUDENT_AUDIENCE = """HELAL'S English Centre is a Bangladeshi spoken-English school (founder and teacher: হেলাল উদ্দিন).
+Audience: Bangladeshi expatriates (প্রবাসী) in the Middle East, Malaysia, Singapore, Europe and people planning to go
+abroad; they watch on mobile (YouTube Shorts, Facebook Reels, Instagram, TikTok) and want simple spoken English.
+This video is NOT the teacher: it is one of the centre's STUDENTS, who recorded themself on their own phone while
+speaking or practising English (1-3 minutes) and sent it to the centre on WhatsApp. The student agreed that it may
+be posted. The centre posts the best ones as honest social proof: a real student speaking English."""
+
+
 class Piece(BaseModel):
     i: int
     text: str
@@ -34,6 +42,18 @@ For EVERY piece write exactly what he says:
 - Islamic phrases in their usual Bangla spelling (আসসালামু আলাইকুম, ইনশাআল্লাহ, কুরআন, তিলাওয়াত).
 - Write fillers too ("আ", "উম", "এ") so the editor can cut them.
 kind: "speech" (real words), "filler" (only আ/উম/hesitation sounds) or "noise" (no speech).
+Return one entry per piece, using the piece numbers given. Never skip a piece, never merge pieces."""
+
+
+STUDENT_TRANSCRIBE = STUDENT_AUDIENCE + """
+
+You get the student's speech cut into numbered pieces (in order). Each piece's audio follows its label.
+For EVERY piece write exactly what the student says:
+- English words and sentences in English letters, EXACTLY as said: keep their own grammar and word choice, never
+  correct or improve their English (the captions must match the voice).
+- Bangla words (if any) in Bangla script, the way Bangladeshis write them.
+- Write fillers too ("uh", "um", "আ", "এ") so the editor can cut them.
+kind: "speech" (real words), "filler" (only uh/um/hesitation sounds) or "noise" (no speech).
 Return one entry per piece, using the piece numbers given. Never skip a piece, never merge pieces."""
 
 
@@ -91,6 +111,51 @@ class Plan(BaseModel):
     thumb_text_alt_bn: str
     quote_bn: str
     highlights: List[Highlight]
+
+
+class StudentPlan(Plan):
+    student_name_en: str
+    student_name_bn: str
+
+
+STUDENT_PLAN = STUDENT_AUDIENCE + """
+
+You are the senior video editor and social-media growth expert of the centre. Below is the full transcript of the
+student's video, as numbered speech pieces with their times in seconds (start-end) and kind.
+{pieces}
+
+Make the editing plan. The centre's STANDING RULES (never break them):
+- First truly understand what the student says in the whole video. Everything you write must be 100% true to it.
+- Remove everything weak: fillers (uh, um, আ), long hesitations, stumbles, false starts and restarts (when a sentence
+  is said again, keep only the best/last complete version), repeated words, Bangla slips inside English talk
+  ("সরি", "আবার বলি"), off-topic bits, coughs, "is it recording?" remarks. Keep complete sentences, a natural flow
+  and the student's real level: never cut so much that it looks fake. Put those piece numbers in "drop".
+- hook: the student's single most impressive, confident English line, 3-5 seconds long (one piece or a few
+  consecutive pieces; first..last; total time 3-6 s). It is shown first, with big Bangla text text_bn (max 30
+  characters, Bangla, attractive and TRUE about this student, e.g. "দেখুন কত সুন্দর ইংলিশ বলছেন!"; never a claim
+  nobody made, e.g. no "৩ মাসে" unless the student says it). key_word_bn = the one word of text_bn shown in gold.
+- intro_title_bn (max 20 chars, e.g. "আমাদের শিক্ষার্থী") and intro_sub_bn (max 26 chars, e.g. "ইংলিশে কথা বলছেন").
+- captions: for EVERY kept piece (not in drop), the caption text = exactly what the student says there, without
+  fillers. English stays English, word for word, with the student's own grammar (never corrected). Mark 1-2 key
+  words per caption with *stars* (shown in gold).
+- popups: 2-5 short cards at the top, at piece "i" until piece "until": style "english" = a good English sentence
+  the student really says (text in English as said, sub_bn = its Bangla meaning); style "check" = a short TRUE Bangla
+  point with a tick (max 18 chars, e.g. "আত্মবিশ্বাস নিয়ে", gold true for the best one); style "badge" only if needed
+  (text max 22 chars, sub_bn small label). Never cover the whole video with cards.
+- end_title_bn / end_sub_bn: the WhatsApp end screen, e.g. "আপনিও এভাবে ইংলিশ বলুন" / "আজই WhatsApp করুন".
+- is_islamic: always false. quote_bn: always "". highlights: always [].
+- student_name_en / student_name_bn: the student's name ONLY if the student clearly says it in the video
+  ("My name is ..."); first name only, English letters / Bangla script. Otherwise "" for both.
+- Never guess the student's gender: write শিক্ষার্থী (not ছাত্র/ছাত্রী), never "ভাই"/"আপু". Respectful "আপনি".
+- quality_score 1-10: how clear, confident and impressive the English is for the audience.
+- Posting texts, all Bangla, simple, no emojis, no fake urgency, no claims not in the video, phone numbers/links are
+  added automatically. Make clear it is a real student of হেলাল'স ইংলিশ সেন্টার speaking/practising English:
+  seo_title (max 70 chars, phrases people really search, e.g. ইংলিশে কথা বলা, স্পোকেন ইংলিশ), title_alt_bn
+  (different wording for the second Facebook page), description_bn (2-4 lines), caption_alt_bn (different wording,
+  2-3 lines), tags (8-15 Bangla + English/Banglish search tags), hashtags (3-5, no spaces), thumb_text_bn (max 24
+  chars), thumb_text_alt_bn (a different max-24-char text).
+- The centre's name is always exactly "হেলাল'স ইংলিশ সেন্টার" in Bangla text, "HELAL'S English Centre" in English.
+"""
 
 
 PLAN = AUDIENCE + """
@@ -179,13 +244,13 @@ def _generate(contents, schema, temperature=0.2):
     raise RuntimeError("Gemini busy or free limit reached")
 
 
-def transcribe(chunks, paths: List[Path]):
+def transcribe(chunks, paths: List[Path], student=False):
     """{i: {"text", "kind"}} for every speech piece (pieces sent as separate audio parts, so times are exact)."""
     from google.genai import types
     out = {}
     batch = 150  # one request for a normal video (free Gemini allows only a few requests a day)
     for b in range(0, len(paths), batch):
-        contents = [TRANSCRIBE]
+        contents = [STUDENT_TRANSCRIBE if student else TRANSCRIBE]
         for i in range(b, min(len(paths), b + batch)):
             s, e = chunks[i]
             contents.append(f"Piece {i} ({e - s:.1f} s):")
@@ -198,11 +263,13 @@ def transcribe(chunks, paths: List[Path]):
     return out
 
 
-def make_plan(chunks, words, learned=""):
+def make_plan(chunks, words, learned="", student=False):
     lines = [f'{i}. [{s:.2f}-{e:.2f}] ({words.get(i, {}).get("kind", "?")}) {words.get(i, {}).get("text", "")}'
              for i, (s, e) in enumerate(chunks)]
-    prompt = PLAN.format(pieces="\n".join(lines)) + (learned or "")
-    plan = _generate(prompt, Plan, 0.3)
+    prompt = (STUDENT_PLAN if student else PLAN).format(pieces="\n".join(lines)) + (learned or "")
+    plan = _generate(prompt, StudentPlan if student else Plan, 0.3)
+    if student:  # no nasheed, no quote card, no extra Shorts for a student's short phone video
+        plan.update({"is_islamic": False, "quote_bn": "", "highlights": []})
     n = len(chunks)
     plan["drop"] = sorted({i for i in plan.get("drop", []) if 0 <= i < n}
                           | {i for i, w in words.items() if w.get("kind") in ("noise", "filler")})
@@ -256,8 +323,12 @@ def parse_edit(seg, text):
     plan = {k: t["plan"].get(k) for k in ("hook", "intro_title_bn", "intro_sub_bn", "end_title_bn", "end_sub_bn",
                                           "is_islamic")}
     plan.update({k: seg.get(k) for k in ("seo_title", "thumb_text_bn")})
-    return _generate(EDIT.format(text=text.replace('"', "'"), plan=json.dumps(plan, ensure_ascii=False),
-                                 pieces=pieces), TalkEdit, 0.2)
+    prompt = EDIT.format(text=text.replace('"', "'"), plan=json.dumps(plan, ensure_ascii=False), pieces=pieces)
+    if seg.get("student_video"):
+        prompt += ("\nNOTE: this video is NOT the teacher speaking: it is a STUDENT's own phone video. Keep the "
+                   "student's English exactly as said (never correct it), never guess their gender (শিক্ষার্থী), "
+                   "and keep music off.")
+    return _generate(prompt, TalkEdit, 0.2)
 
 
 class NewHook(BaseModel):
@@ -305,14 +376,22 @@ in correct English. The centre's name in Bangla is exactly "হেলাল'স 
 Return every item (same i / until / style / gold values), corrected.
 {texts}"""
 
+STUDENT_PROOF = """
+IMPORTANT: this is a STUDENT's video. English in the captions and in "english" pop-ups is the student's own speech:
+copy it unchanged (never correct their English grammar or words, it must match the voice). Fix only Bangla text.
+Never guess the student's gender (use শিক্ষার্থী)."""
 
-def proofread_plan(plan):
+
+def proofread_plan(plan, student=False):
     """Second, separate check of every on-screen word (the teacher saw wrong words in an earlier video)."""
     texts = {"captions": plan.get("captions", []), "popups": plan.get("popups", []),
              "hook_text_bn": (plan.get("hook") or {}).get("text_bn", ""),
              **{k: plan.get(k, "") for k in ("intro_title_bn", "intro_sub_bn", "end_title_bn", "end_sub_bn")}}
     try:
-        r = _generate(PROOF.format(texts=json.dumps(texts, ensure_ascii=False)), ProofCaps, 0.1)
+        prompt = PROOF.format(texts=json.dumps(texts, ensure_ascii=False))
+        if student:
+            prompt += STUDENT_PROOF
+        r = _generate(prompt, ProofCaps, 0.1)
     except Exception as e:
         log(f"  on-screen proofread failed: {e}")
         return plan
