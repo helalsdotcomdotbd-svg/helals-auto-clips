@@ -703,8 +703,14 @@ def pick_for_slot(state, slot):
     from insights import queue_rank
     rank = queue_rank(state)
     old = [x for x in pref if time.time() - x[1].get("approved_at", time.time()) > 5 * 86400]
-    pref = old or sorted(pref, key=lambda x: rank.get(x[0], len(rank)))
-    return [pref[0]]
+    fresh = sorted([x for x in pref if x not in old], key=lambda x: rank.get(x[0], len(rank)))
+    # 2026-12-19: with a long line (111 clips = 4 weeks) pure oldest-first meant a new class waited a month.
+    # Now every other posting time takes the best NEW clip (approved in the last 5 days, ranked by the
+    # analytics); the other times take the oldest, so nothing waits for ever
+    if fresh and old:
+        state["fresh_turn"] = not state.get("fresh_turn", False)
+        return [fresh[0] if state["fresh_turn"] else old[0]]
+    return [(old or fresh)[0]]
 
 
 # ---------- publishing ----------
@@ -720,6 +726,11 @@ def apply_fixes(state):
             c["posted_at"] = time.time()
             done.append(f"posted:{cid}")
             log(f"{cid} marked as posted (fix)")
+    for cid in CFG.get("retry_extras", []):  # posted videos whose Instagram/TikTok upload should be tried again
+        c = state["clips"].get(cid)
+        if c and f"extras:{cid}" not in done and c["status"] == POSTED:
+            c["extra_retry_at"] = time.time()
+            done.append(f"extras:{cid}")
     for cid in CFG.get("force_approve", []):
         c = state["clips"].get(cid)
         if c and f"approve:{cid}" not in done and c["status"] in (PENDING, APPROVED, ERROR):
@@ -737,12 +748,20 @@ def _tg_safe(fn, *a, **k):
         log(f"Telegram failed: {e}")
 
 
-def publish_approved(drive, state):
+def extras_due(state):
+    """Posted videos whose Instagram/TikTok upload failed and should be tried again now."""
+    return [(cid, c) for cid, c in state["clips"].items()
+            if c["status"] == POSTED and c.get("extra_retry_at") and time.time() >= c["extra_retry_at"]]
+
+
+def publish_approved(drive, state, retry=None):
     import publish as pub
     pub.FB_STATE = state
     apply_fixes(state)
     todo = [(cid, c) for cid, c in queue(state) if c.get("now") or c["seg"].get("post_now")][:1]
-    if not todo:  # urgent "post now" / ready videos marked post_now go at once, no slot
+    if retry:
+        todo = retry[:1]
+    elif not todo:  # urgent "post now" / ready videos marked post_now go at once, no slot
         slot = due_slot(state)
         if not slot:
             return
@@ -768,7 +787,14 @@ def publish_approved(drive, state):
         hashtags = " ".join(dict.fromkeys([h if h.startswith("#") else "#" + h for h in s["hashtags"]]
                                           + base_h))
         desc = f"{s['description_bn']}\n\n{footer}\n\n{hashtags}"
-        local = drive.download(c["file_id"], WORK / f"pub_{cid}.mp4")
+        try:
+            local = drive.download(c["file_id"], WORK / f"pub_{cid}.mp4")
+        except Exception as e:
+            if not retry:
+                raise
+            log(f"{cid} retry: video no longer in Drive ({e})")
+            c.pop("extra_retry_at", None)
+            continue
         thumb = None
         if s.get("thumb_file_id"):
             try:
@@ -841,9 +867,17 @@ def publish_approved(drive, state):
         soft = [x for x in errors if x.startswith(("Instagram", "TikTok"))]
         if soft and len(soft) == len(errors):  # extra platforms failed: the video is still posted, tell once
             log("extra platforms failed: " + " | ".join(soft))
-            alert("pub_extra", "ভিডিওটা YouTube ও Facebook-এ উঠেছে, কিন্তু " + ", ".join(sorted({x.split(":")[0] for x in soft}))
-                  + "-এ যায়নি। আপনাকে কিছু করতে হবে না; Claude দেখে ঠিক করবে।", 48)
+            tries = c.get("extra_tries", 0) + 1
+            c["extra_tries"] = tries
+            if tries < 3:  # 2026-12-19: try again in a later run (most of these failures are passing hiccups)
+                c["extra_retry_at"] = time.time() + 2 * 3600 * tries
+            else:
+                c.pop("extra_retry_at", None)
+                alert("pub_extra", "ভিডিওটা YouTube ও Facebook-এ উঠেছে, কিন্তু " + ", ".join(sorted({x.split(":")[0] for x in soft}))
+                      + "-এ ৩ বার চেষ্টা করেও যায়নি। আপনাকে কিছু করতে হবে না; সময় পেলে Claude-কে জানান।", 48)
             errors = []
+        elif c.get("extra_retry_at"):
+            c.pop("extra_retry_at", None)
         if errors:
             c["status"] = ERROR
             save(drive, state)
@@ -851,6 +885,9 @@ def publish_approved(drive, state):
                      tg.buttons(cid))
             _tg_safe(tg.send_message, "⚠️ " + html.escape("\n".join(errors))[:1500] + ("\n\n" + done if done else ""),
                      reply_to=c["msg_id"])
+        elif retry:  # Instagram/TikTok try again: the video was already posted and announced
+            save(drive, state)
+            log(f"{cid} extra platforms tried again: {', '.join(links)}")
         else:
             c["status"] = POSTED
             c["posted_at"] = time.time()
@@ -1086,8 +1123,13 @@ def cleanup_drive(drive, state):
                 log(f"Cleanup: could not delete {f['name']}: {e}")
     for fid in [k for k in seen if k not in live]:
         seen.pop(fid)
+    # 2026-12-19 Drive was 76% full: when it passes 70%, edit copies of clips approved more than 7 days ago go
+    # too (a re-edit after approval is rare; such a clip can still be posted as it is)
+    roomy = not (limit0 and used0 > 0.7 * limit0)
     for c in state["clips"].values():  # edit copies of posted or cancelled clips are no longer needed
-        if c.get("raw_id") and c["status"] in (POSTED, CANCELLED):
+        stale = (not roomy and c["status"] == APPROVED
+                 and time.time() - c.get("approved_at", time.time()) > 7 * 86400)
+        if c.get("raw_id") and c.get("raw_id") != "keep" and (c["status"] in (POSTED, CANCELLED) or stale):
             try:
                 drive.delete(c["raw_id"])
                 count += 1
@@ -1289,6 +1331,22 @@ def use_drive_gemini_key(drive):
         os.environ["GEMINI_API_KEY"] = GEMINI_KEYS[0]
 
 
+def _key_id(key):
+    import hashlib
+    return hashlib.sha256(key.encode()).hexdigest()[:12]
+
+
+def drop_dead_gemini_keys(state):
+    """A key whose prepaid credit ran out (402) is skipped for 14 days, so no time is lost on it every run."""
+    dead = state.get("dead_gemini", {})
+    alive = [k for k in GEMINI_KEYS if time.time() - dead.get(_key_id(k), 0) > 14 * 86400]
+    if alive and len(alive) < len(GEMINI_KEYS):
+        log(f"Skipping {len(GEMINI_KEYS) - len(alive)} Gemini key(s) with no credit")
+        GEMINI_KEYS[:] = alive
+        os.environ["GEMINI_ALL_KEYS"] = ",".join(GEMINI_KEYS)
+        os.environ["GEMINI_API_KEY"] = GEMINI_KEYS[0]
+
+
 def _gemini_problem(err):
     """'quota' = free daily limit or busy (fixes itself), 'broken' = the key itself no longer works."""
     e = str(err)
@@ -1330,6 +1388,8 @@ def gemini_health(drive, state, every_h=6, force=False):
                     kind = "quota"
                 elif kind != "quota":
                     kind = "broken"
+                    if "credits are depleted" in str(e).lower() or "prepayment" in str(e).lower():
+                        state.setdefault("dead_gemini", {})[_key_id(key)] = time.time()
                     break  # the key itself is the problem: other models will not help
         results.append(kind)
         if kind == "ok":
@@ -1490,6 +1550,7 @@ def main():
     drive = Drive()
     _STATE_ID, state = drive.read_state()
     use_drive_gemini_key(drive)
+    drop_dead_gemini_keys(state)
     state.setdefault("clips", {})
     state.setdefault("tg_offset", 0)
     if not tg.CHAT_ID and state.get("chat_id"):
@@ -1547,7 +1608,8 @@ def main():
                     or bool(unsent(state))
                     or bool(ready_waiting(drive))
                     or any(c["seg"].get("post_now") for _, c in queue(state))
-                    or (due_slot(state) and queue(state)))
+                    or (due_slot(state) and queue(state))
+                    or bool(extras_due(state)))
         talk_edit = any(c["status"] == EDIT_REQ and c["seg"].get("talking") for c in state["clips"].values())
         redo_talk = any(n not in state.get("talk_redone", []) for n in CFG.get("talk_redo", []))
         busy = busy or redo_talk
@@ -1573,6 +1635,28 @@ def main():
         if state.get("tg_offset") != before:
             save(drive, state)
     analyze.TICK = tick
+
+    def post_if_due(last=[0.0], busy=[False]):
+        """Called every minute during long renders and Gemini waits: a posting time that comes in the middle
+        of a long job is kept (2026-12-19: the 12:00 video went out at 15:44 behind a long edit)."""
+        if busy[0] or time.time() - last[0] < 240:
+            return
+        last[0] = time.time()
+        busy[0] = True
+        try:
+            tick()
+            if due_slot(state) and queue(state) or any(c.get("now") or c["seg"].get("post_now") for _, c in queue(state)):
+                log("Posting time came during a long job: posting now")
+                publish_approved(drive, state)
+        finally:
+            busy[0] = False
+
+    def tick_and_post():
+        tick()
+        post_if_due()
+    analyze.TICK = tick_and_post
+    import common
+    common.BUSY_HOOK = post_if_due
 
     load_tiktok_login(drive)
     read_telegram(drive, state)
@@ -1603,6 +1687,11 @@ def main():
     # anything pressed during the long work above
     read_telegram(drive, state)
     publish_approved(drive, state)
+    for item in extras_due(state)[:2]:
+        try:
+            publish_approved(drive, state, retry=[item])
+        except Exception as e:
+            log(f"extra platforms retry failed: {e}")
     redo_edits(drive, state)
     do_requests(drive, state)
     save_tiktok_login(drive)

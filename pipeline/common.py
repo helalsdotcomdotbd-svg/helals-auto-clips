@@ -7,13 +7,41 @@ import subprocess as _sp
 _sp_run = _sp.run
 
 
+BUSY_HOOK = None  # set by run.py: posts a video whose posting time came while a long render is running
+
+
 def _run_with_timeout(cmd, *a, **kw):
     """2026-12-07: one ffmpeg hung for 3 hours and blocked every other job (posting too). Any ffmpeg/ffprobe
-    call without its own time limit now stops after 40 minutes, so that clip fails and the run goes on."""
-    if "timeout" not in kw and isinstance(cmd, (list, tuple)) and cmd and \
-            os.path.basename(str(cmd[0])) in ("ffmpeg", "ffprobe"):
+    call without its own time limit now stops after 40 minutes, so that clip fails and the run goes on.
+    2026-12-19: while a long ffmpeg render runs, BUSY_HOOK is called every minute, so a posting time that comes
+    during the render is kept (before, the 12:00 video went out at 15:44 behind a long edit)."""
+    is_ff = isinstance(cmd, (list, tuple)) and cmd and os.path.basename(str(cmd[0])) in ("ffmpeg", "ffprobe")
+    if is_ff and "timeout" not in kw:
         kw["timeout"] = 2400
-    return _sp_run(cmd, *a, **kw)
+    if not (is_ff and BUSY_HOOK and not a and "input" not in kw and os.path.basename(str(cmd[0])) == "ffmpeg"):
+        return _sp_run(cmd, *a, **kw)
+    timeout, check = kw.pop("timeout"), kw.pop("check", False)
+    if kw.pop("capture_output", False):
+        kw["stdout"], kw["stderr"] = _sp.PIPE, _sp.PIPE
+    end = time.time() + timeout
+    with _sp.Popen(cmd, **kw) as p:
+        while True:
+            try:
+                out, err = p.communicate(timeout=max(1, min(60, end - time.time())))
+                break
+            except _sp.TimeoutExpired:
+                if time.time() >= end:
+                    p.kill()
+                    p.communicate()
+                    raise _sp.TimeoutExpired(cmd, timeout)
+                try:
+                    BUSY_HOOK()
+                except Exception as e:
+                    print(f"busy hook failed: {e}", flush=True)
+    res = _sp.CompletedProcess(cmd, p.returncode, out, err)
+    if check:
+        res.check_returncode()
+    return res
 
 
 _sp.run = _run_with_timeout

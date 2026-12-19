@@ -67,6 +67,7 @@
   "end_card_seconds": 3,
   "hook_seconds": 3,
   "brand_system": "System B (B-1.4): Noto Sans Bengali, Deep Green bg, gold only for accent bar + CTA pill, reverse logo top-left; WhatsApp stays the System A number by founder's decision 2026-11-23",
+  "retry_extras": ["261125231406"],
   "reprocess": [
     "2026-10-16 21-24-41.mp4"
   ],
