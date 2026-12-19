@@ -1,0 +1,183 @@
+OK   Google Drive login: storage 12.2 / 16.1 GB (76%)
+OK   Drive folder drive_clips (2_Clips_For_Approval): 121 files, newest 2026-12-19T14:52:52.037Z: 261219101501.mp4, 261219101502.mp4, 261219101503.mp4, 261219101504.mp4, 261219143903.mp4, 261219145101.mp4
+OK   Drive folder drive_edit_copies (7_Edit_Copies): 88 files, newest 2026-12-19T14:53:19.203Z: edit_copy.mp4, edit_copy.mp4, edit_copy.mp4, edit_copy.mp4, edit_copy.mp4, edit_copy.mp4
+OK   Drive folder drive_inbox (01 ক্লাসের ভিডিও): 0 files, newest -: 
+OK   Drive folder drive_moments (6_Student_Moments): 13 files, newest 2026-12-15T15:06:32.207Z: moment_261207230902.mp4, moment_261207230903.mp4, moment_261208064905.mp4, moment_261208064906.mp4, moment_261208064907.mp4, moment_261215150101.mp4
+OK   Drive folder drive_posted (3_Posted): 9 files, newest 2026-11-29T14:24:16.629Z: 261125231402.mp4, 261125231406.mp4, 261127172611.mp4, 261129141502.mp4, 261129141506.mp4, 261129141508.mp4
+OK   Drive folder drive_processed (5_Processed_Class_Videos): 11 files, newest 2026-12-19T14:33:09.353Z: 2026-12-15 00-11-47.mp4, 2026-12-16 19-11-15.mp4, 2026-12-16 21-11-57.mp4, 2026-12-17 00-08-54.mp4, 2026-12-17 20-38-36.mp4, 2026-12-18 00-17-22.mp4
+OK   Drive folder drive_ready (8_Ready_To_Post): 0 files, newest -: 
+OK   Drive folder drive_rejected (4_Rejected): 0 files, newest -: 
+OK   Drive folder drive_student_inbox (04 ছাত্রদের ভিডিও): 0 files, newest -: 
+OK   Drive folder drive_talk_inbox (02 আমার ভিডিও): 0 files, newest -: 
+OK   Drive folder drive_urgent (03 জরুরি ভিডিও): 0 files, newest -: 
+OK   Drive folder drive_urgent_ready (11_Urgent_Edited_For_Laptop): 0 files, newest -: 
+OK   bot_state.json: 228 clips in state
+OK   Drive gemini_key.json: present (keys: GEMINI_API_KEY)
+OK   Drive analytics_login.json: present (keys: GOOGLE_REFRESH_TOKEN)
+OK   Drive tiktok_login.json: present (keys: client_key, client_secret, open_id, refresh_token, scope)
+OK   Drive laptop_kick.json: present (keys: key, url)
+STATE clip counts: {'posted': 80, 'cancelled': 22, 'approved': 111, 'pending': 7, 'error': 8}
+  queued 261127172601 kind=long talking=False imported=False post_now=False now=False priority=False approved 515.9 h ago title=
+  queued 261129141501 kind=long talking=False imported=False post_now=False now=False priority=False approved 485.2 h ago title=
+  queued 261129141504 kind=long talking=False imported=False post_now=False now=False priority=False approved 482.6 h ago title=
+  queued 261129141505 kind=long talking=False imported=False post_now=False now=False priority=False approved 482.5 h ago title=
+  queued 261129141509 kind=short talking=False imported=False post_now=False now=False priority=False approved 482.5 h ago title=
+  queued 261129141510 kind=short talking=False imported=False post_now=False now=False priority=False approved 482.3 h ago title=
+  queued 261129143202 kind=long talking=False imported=False post_now=False now=False priority=False approved 482.3 h ago title=
+  queued 261129143203 kind=long talking=False imported=False post_now=False now=False priority=False approved 482.3 h ago title=
+  queued 261129143204 kind=long talking=False imported=False post_now=False now=False priority=False approved 482.3 h ago title=
+  queued 261129143205 kind=long talking=False imported=False post_now=False now=False priority=False approved 482.3 h ago title=
+  queued 261129143208 kind=short talking=False imported=False post_now=False now=False priority=False approved 482.3 h ago title=
+  queued 261129143209 kind=short talking=False imported=False post_now=False now=False priority=False approved 482.3 h ago title=
+  queued 261129171001 kind=long talking=False imported=False post_now=False now=False priority=False approved 462.0 h ago title=
+  queued 261129171002 kind=short talking=False imported=False post_now=False now=False priority=False approved 462.0 h ago title=
+  queued 261129171003 kind=short talking=False imported=False post_now=False now=False priority=False approved 462.0 h ago title=
+  queued 261129171004 kind=short talking=False imported=False post_now=False now=False priority=False approved 462.0 h ago title=
+  queued 261129171005 kind=long talking=False imported=False post_now=False now=False priority=False approved 462.0 h ago title=
+  queued 261129171006 kind=short talking=False imported=False post_now=False now=False priority=False approved 462.0 h ago title=
+  queued 261129171008 kind=long talking=False imported=False post_now=False now=False priority=False approved 462.0 h ago title=
+  queued 261129180801 kind=long talking=False imported=False post_now=False now=False priority=False approved 462.0 h ago title=
+  queued 261129180802 kind=short talking=False imported=False post_now=False now=False priority=False approved 462.0 h ago title=
+  queued 261129180803 kind=long talking=False imported=False post_now=False now=False priority=False approved 462.0 h ago title=
+  queued 261129180804 kind=short talking=False imported=False post_now=False now=False priority=False approved 462.0 h ago title=
+  queued 261129180805 kind=long talking=False imported=False post_now=False now=False priority=False approved 462.0 h ago title=
+  queued 261129180806 kind=long talking=False imported=False post_now=False now=False priority=False approved 462.0 h ago title=
+  queued 261129180807 kind=long talking=False imported=False post_now=False now=False priority=False approved 462.0 h ago title=
+  queued 261129203601 kind=long talking=False imported=False post_now=False now=False priority=False approved 462.0 h ago title=
+  queued 261129203602 kind=short talking=False imported=False post_now=False now=False priority=False approved 462.0 h ago title=
+  queued 261129203603 kind=long talking=False imported=False post_now=False now=False priority=False approved 462.0 h ago title=
+  queued 261129203604 kind=long talking=False imported=False post_now=False now=False priority=False approved 462.0 h ago title=
+  queued 261129203605 kind=long talking=False imported=False post_now=False now=False priority=False approved 462.0 h ago title=
+  queued 261129230801 kind=long talking=False imported=False post_now=False now=False priority=False approved 462.0 h ago title=
+  queued 261129230802 kind=long talking=False imported=False post_now=False now=False priority=False approved 462.0 h ago title=
+  queued 261129230803 kind=short talking=False imported=False post_now=False now=False priority=False approved 462.0 h ago title=
+  queued 261129230804 kind=long talking=False imported=False post_now=False now=False priority=False approved 462.0 h ago title=
+  queued 261129230805 kind=long talking=False imported=False post_now=False now=False priority=False approved 462.0 h ago title=
+  queued 261129230806 kind=long talking=False imported=False post_now=False now=False priority=False approved 462.0 h ago title=
+  queued 261130170001 kind=long talking=False imported=False post_now=False now=False priority=False approved 446.8 h ago title=
+  queued 261130170002 kind=long talking=False imported=False post_now=False now=False priority=False approved 446.8 h ago title=
+  queued 261123134805 kind=long talking=False imported=False post_now=False now=False priority=False approved 369.0 h ago title=
+  queued 261124011502 kind=long talking=False imported=False post_now=False now=False priority=False approved 369.0 h ago title=
+  queued 261124011503 kind=long talking=False imported=False post_now=False now=False priority=False approved 369.0 h ago title=
+  queued 261124011504 kind=short talking=False imported=False post_now=False now=False priority=False approved 369.0 h ago title=
+  queued 261124053602 kind=long talking=False imported=False post_now=False now=False priority=False approved 369.0 h ago title=
+  queued 261124053603 kind=long talking=False imported=False post_now=False now=False priority=False approved 369.0 h ago title=
+  queued 261124083903 kind=long talking=False imported=False post_now=False now=False priority=False approved 369.0 h ago title=
+  queued 261124083904 kind=long talking=False imported=False post_now=False now=False priority=False approved 369.0 h ago title=
+  queued 261124095306 kind=long talking=False imported=False post_now=False now=False priority=False approved 369.0 h ago title=
+  queued 261124101904 kind=long talking=False imported=False post_now=False now=False priority=False approved 369.0 h ago title=
+  queued 261124134506 kind=long talking=False imported=False post_now=False now=False priority=False approved 369.0 h ago title=
+  queued 2611242013r1 kind=short talking=False imported=False post_now=False now=False priority=False approved 369.0 h ago title=
+  queued 2611242013r4 kind=short talking=False imported=False post_now=False now=False priority=False approved 369.0 h ago title=
+  queued 261125231407 kind=long talking=False imported=False post_now=False now=False priority=False approved 369.0 h ago title=
+  queued 261127172607 kind=short talking=False imported=False post_now=False now=False priority=False approved 369.0 h ago title=
+  queued 261129143206 kind=long talking=False imported=False post_now=False now=False priority=False approved 369.0 h ago title=
+  queued 261129143207 kind=long talking=False imported=False post_now=False now=False priority=False approved 369.0 h ago title=
+  queued 261129171007 kind=short talking=False imported=False post_now=False now=False priority=False approved 369.0 h ago title=
+  queued 261130170003 kind=long talking=False imported=False post_now=False now=False priority=False approved 368.3 h ago title=
+  queued 261207130902 kind=long talking=False imported=False post_now=False now=False priority=False approved 293.7 h ago title=
+  queued 261207130903 kind=short talking=False imported=False post_now=False now=False priority=False approved 293.7 h ago title=
+  queued 261207173701 kind=long talking=False imported=False post_now=False now=False priority=False approved 289.6 h ago title=
+  queued 261207173702 kind=short talking=False imported=False post_now=False now=False priority=False approved 289.6 h ago title=
+  queued 261207173703 kind=long talking=False imported=False post_now=False now=False priority=False approved 289.6 h ago title=
+  queued 261207173704 kind=short talking=False imported=False post_now=False now=False priority=False approved 289.6 h ago title=
+  queued 261207173705 kind=long talking=False imported=False post_now=False now=False priority=False approved 288.4 h ago title=
+  queued 261207173706 kind=short talking=False imported=False post_now=False now=False priority=False approved 288.4 h ago title=
+  queued 261207180501 kind=short talking=False imported=False post_now=False now=False priority=False approved 288.4 h ago title=
+  queued 261207184101 kind=short talking=False imported=False post_now=False now=False priority=False approved 288.4 h ago title=
+  queued 261207190401 kind=short talking=False imported=False post_now=False now=False priority=False approved 288.3 h ago title=
+  queued 261207191101 kind=short talking=False imported=False post_now=False now=False priority=False approved 287.9 h ago title=
+  queued 261207230901 kind=long talking=False imported=False post_now=False now=False priority=False approved 278.3 h ago title=
+  queued 261208064901 kind=long talking=False imported=False post_now=False now=False priority=False approved 275.2 h ago title=
+  queued 261208064902 kind=long talking=False imported=False post_now=False now=False priority=False approved 275.2 h ago title=
+  queued 261208064904 kind=long talking=False imported=False post_now=False now=False priority=False approved 275.2 h ago title=
+  queued 261208064906 kind=long talking=False imported=False post_now=False now=False priority=False approved 274.8 h ago title=
+  queued 261208064907 kind=long talking=False imported=False post_now=False now=False priority=False approved 274.8 h ago title=
+  queued 261208184001 kind=short talking=False imported=False post_now=False now=False priority=False approved 264.0 h ago title=
+  queued 261208184002 kind=short talking=False imported=False post_now=False now=False priority=False approved 264.0 h ago title=
+  queued 261210083001 kind=long talking=False imported=False post_now=False now=False priority=False approved 226.0 h ago title=
+  queued 261210083002 kind=short talking=False imported=False post_now=False now=False priority=False approved 226.0 h ago title=
+  queued 261210083003 kind=long talking=False imported=False post_now=False now=False priority=False approved 226.0 h ago title=
+  queued 261210090001 kind=short talking=False imported=False post_now=False now=False priority=False approved 226.0 h ago title=
+  queued 261210090002 kind=short talking=False imported=False post_now=False now=False priority=False approved 226.0 h ago title=
+  queued 261214195301 kind=short talking=False imported=False post_now=False now=False priority=False approved 107.8 h ago title=
+  queued 261214195302 kind=long talking=False imported=False post_now=False now=False priority=False approved 107.8 h ago title=
+  queued 261214195303 kind=short talking=False imported=False post_now=False now=False priority=False approved 107.8 h ago title=
+  queued 261215132801 kind=short talking=False imported=False post_now=False now=False priority=False approved 95.6 h ago title=
+  queued 261215132802 kind=long talking=False imported=False post_now=False now=False priority=False approved 95.6 h ago title=
+  queued 261215132805 kind=short talking=False imported=False post_now=False now=False priority=False approved 95.6 h ago title=
+  queued 261215140701 kind=short talking=False imported=False post_now=False now=False priority=False approved 95.6 h ago title=
+  queued 261215142401 kind=short talking=False imported=False post_now=False now=False priority=False approved 95.6 h ago title=
+  queued 261215142402 kind=short talking=False imported=False post_now=False now=False priority=False approved 95.6 h ago title=
+  queued 261215150101 kind=short talking=False imported=False post_now=False now=False priority=False approved 95.6 h ago title=
+  queued 261215181701 kind=long talking=False imported=False post_now=False now=False priority=False approved 95.5 h ago title=
+  queued 261215181702 kind=short talking=False imported=False post_now=False now=False priority=False approved 95.5 h ago title=
+  queued 261215202201 kind=long talking=False imported=False post_now=False now=False priority=False approved 94.4 h ago title=
+  queued 261215202202 kind=short talking=False imported=False post_now=False now=False priority=False approved 94.4 h ago title=
+  queued 261215202203 kind=short talking=False imported=False post_now=False now=False priority=False approved 94.4 h ago title=
+  queued 261215203501 kind=long talking=False imported=False post_now=False now=False priority=False approved 94.4 h ago title=
+  queued 261216204903 kind=long talking=False imported=False post_now=False now=False priority=False approved 9.7 h ago title=
+  queued 261216204904 kind=short talking=False imported=False post_now=False now=False priority=False approved 9.7 h ago title=
+  queued 261216202401 kind=long talking=False imported=False post_now=False now=False priority=False approved 9.7 h ago title=
+  queued 261216202404 kind=long talking=False imported=False post_now=False now=False priority=False approved 9.7 h ago title=
+  queued 261216204901 kind=short talking=False imported=False post_now=False now=False priority=False approved 9.7 h ago title=
+  queued 261216204902 kind=short talking=False imported=False post_now=False now=False priority=False approved 9.7 h ago title=
+  queued 261219101501 kind=long talking=False imported=False post_now=False now=False priority=False approved 8.5 h ago title=
+  queued 261219101502 kind=long talking=False imported=False post_now=False now=False priority=False approved 8.5 h ago title=
+  queued 261219101503 kind=long talking=False imported=False post_now=False now=False priority=False approved 8.5 h ago title=
+  queued 261219101504 kind=short talking=False imported=False post_now=False now=False priority=False approved 8.5 h ago title=
+  queued 261219143903 kind=short talking=False imported=False post_now=False now=False priority=False approved 4.6 h ago title=
+  queued 261219145101 kind=long talking=False imported=False post_now=False now=False priority=False approved 3.0 h ago title=
+  waiting for teacher's button: 7
+  posted 261124172403 74.2 h ago links={"YouTube": "https://youtu.be/FPRfPcadt2w", "Facebook": "https://facebook.com/762856780236227/videos/1733080621807583", "Facebook 2": "https://facebook.com/1191472720726271/videos/1873773816969224", "TikTok": "tiktok:v_inbox_file~v2.7719951945037056020 (TikTok অ্যাপের ইনবক্সে, Post চাপুন)"} errors=""
+  posted 261129141506 9.7 h ago links={"YouTube": "https://youtube.com/shorts/QIa76qU-EP4", "Facebook": "https://facebook.com/reel/2316127075614744", "Facebook 2": "https://facebook.com/reel/1723561019386619", "Instagram": "https://www.instagram.com/reel/DhICPpHJE8t/", "TikTok": "tiktok:v_inbox_file~v2.7720948569129273365 (TikTok অ্যাপে errors=""
+  posted 261129141508 8.9 h ago links={"YouTube": "https://youtube.com/shorts/ID6Qujmiw14", "Facebook": "https://facebook.com/reel/1082935538146393", "Facebook 2": "https://facebook.com/reel/1711632663853496", "Instagram": "https://www.instagram.com/reel/DhIHrtYhN2W/", "TikTok": "tiktok:v_inbox_file~v2.7720960529027794965 (TikTok অ্যাপে errors=""
+  posted 261125231402 5.3 h ago links={"YouTube": "https://youtu.be/CRxxqciaxIQ", "Facebook": "https://facebook.com/762856780236227/videos/3131936700487264", "Facebook 2": "https://facebook.com/1191472720726271/videos/3286444164883816", "Instagram": "https://www.instagram.com/reel/DhIgbhwC0mE/", "TikTok": "tiktok:v_inbox_file~v2.7721016 errors=""
+  posted 261125231406 3.0 h ago links={"YouTube": "https://youtu.be/xzJbRXqpoqQ", "Facebook": "https://facebook.com/762856780236227/videos/1622775979883217", "Facebook 2": "https://facebook.com/1191472720726271/videos/1802151940847119", "TikTok": "tiktok:v_inbox_file~v2.7721052580827006996 (TikTok অ্যাপের ইনবক্সে, Post চাপুন)"} errors=""
+  state last_slot = "2026-12-19 22:00"
+  state gemini_wait_until = 1795471746.3930686
+  state talk_started = {}
+  recent alerts: [('gemini', '624.3 h ago'), ('gemini_backup', '290.7 h ago'), ('clip', '276.9 h ago'), ('crash', '269.7 h ago'), ('talk', '224.2 h ago'), ('pub_Facebook 2', '133.2 h ago'), ('storage', '9.8 h ago'), ('pub_extra', '3.0 h ago')]
+  state keys: ['alerts', 'chat_id', 'cleanup_at', 'clips', 'drive_seen', 'fb_page_tokens', 'fixes_done', 'gemini_check_at', 'gemini_wait_until', 'ig_accounts', 'insight_day', 'insight_totals', 'insight_week', 'kick_key_written', 'last_slot', 'learning_log', 'learnings', 'moments', 'own_remind_week', 'progress_made', 'progress_tried', 'queue_warn_day', 'quote_day', 'quotes', 'ready_done', 'report_week', 'repost_week', 'reprocessed', 'requests', 'sources', 'stats', 'stats_problems', 'talk_redone', 'talk_started', 'testi_scanned', 'tg_offset', 'webhook']
+  learnings confidence=high post_times_bd=['15:55', '20:04', '20:22']
+  posted-at 2026-12-14 20:59 BD 261124101903 kind=long talking=False errors=""
+  posted-at 2026-12-14 23:41 BD 261124101905 kind=long talking=False errors=""
+  posted-at 2026-12-15 13:40 BD 261127172610 kind=short talking=False errors=""
+  posted-at 2026-12-15 20:10 BD 261124101906 kind=long talking=False errors=""
+  posted-at 2026-12-15 20:12 BD 261124134504 kind=long talking=False errors=""
+  posted-at 2026-12-15 23:30 BD 261124134505 kind=long talking=False errors=""
+  posted-at 2026-12-16 12:58 BD 261127172611 kind=short talking=False errors=""
+  posted-at 2026-12-16 16:27 BD 261129141502 kind=short talking=False errors=""
+  posted-at 2026-12-16 20:27 BD 261124172402 kind=long talking=False errors=""
+  posted-at 2026-12-16 23:17 BD 261124172403 kind=long talking=False errors=""
+  posted-at 2026-12-19 15:44 BD 261129141506 kind=short talking=False errors=""
+  posted-at 2026-12-19 16:32 BD 261129141508 kind=short talking=False errors=""
+  posted-at 2026-12-19 20:08 BD 261125231402 kind=long talking=False errors=""
+  posted-at 2026-12-19 22:29 BD 261125231406 kind=long talking=False errors=""
+  own video t261213143801 status=cancelled title=
+FAIL Gemini key 1 ...gRhw gemini-flash-latest: 429 {
+  "error": {
+    "code": 429,
+    "message": "You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits. To monitor your current usage, hea
+OK   Gemini key 1 ...gRhw gemini-flash-lite-latest: OK
+OK   Gemini key 2 ...MxyA gemini-flash-latest: OK
+OK   Gemini key 2 ...MxyA gemini-flash-lite-latest: OK
+FAIL Gemini key 3 ...zFzE gemini-flash-latest: 402 {
+  "error": {
+    "code": 402,
+    "message": "Your prepayment credits are depleted. Please go to AI Studio at https://aistudio.google.com/projects to manage your project and billing. Learn more at https://aistudio.google.com/docs/billing#prepay. ",
+FAIL Gemini key 3 ...zFzE gemini-flash-lite-latest: 402 {
+  "error": {
+    "code": 402,
+    "message": "Your prepayment credits are depleted. Please go to AI Studio at https://aistudio.google.com/projects to manage your project and billing. Learn more at https://aistudio.google.com/docs/billing#prepay. ",
+FAIL YouTube upload login: <HttpError 403 when requesting https://youtube.googleapis.com/youtube/v3/channels?part=snippet%2Cstatistics%2Cstatus&mine=true&alt=json returned "Request had insufficient authentication scopes.". Details: "[{'message': 'Insufficient Permission', 'domain': 'global', 'reason': 'insufficientPermissions'}]">
+OK   YouTube Analytics login: this month [[7010, 20997]]
+OK   Facebook token: valid=True type=USER expires=never scopes=['read_insights', 'pages_show_list', 'ads_read', 'business_management', 'pages_messaging', 'instagram_basic', 'instagram_manage_comments', 'instagram_content_publish', 'leads_retrieval', 'instagram_manage_messages', 'pages_read_engagement', 'pages_manage_metadata', 'pages_read_user_content', 'pages_manage_posts', 'pages_manage_engagement', 'pages_utility_messaging', 'public_profile']
+OK   Facebook page 762856780236227: Helal's English Centre followers=27783 last video 2026-12-19T16:29:00+0000 instagram=linked 17841462826579165
+OK   Facebook page 1191472720726271: English For প্রবাসী followers=46 last video 2026-12-19T16:29:05+0000 instagram=NOT linked
+OK   Telegram bot: @helal_clips_bot
+OK   Telegram webhook: url=https://helal-relay.helalsdotcomdotbd.workers.dev/tg pending=0 no errors
+OK   Button relay (Cloudflare): 200 HELAL relay is running. KV: ok · GitHub: ok
+OK   Laptop kick through relay (wrong key on purpose): default: 403 b'error code: 1010\n' | HELAL-laptop-uploader/1.0: 403 b'forbidden'
+OK   TikTok: login file present (not refreshed here: refreshing would change the saved login)
+DONE
