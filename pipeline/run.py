@@ -684,11 +684,12 @@ def pick_for_slot(state, slot):
         return [pri[0]]
     # the teacher's own videos are few: at least 2 a week (spread out, never two days running unless there are
     # many waiting); class clips fill all the other posting times
-    own = [x for x in q if x[1]["seg"].get("talking")]
-    cls = [x for x in q if not x[1]["seg"].get("talking")]
+    # students' phone videos wait in the normal line like class clips
+    own = [x for x in q if own_video(x[1])]
+    cls = [x for x in q if not own_video(x[1])]
     if own and cls:
         posted_own = [c.get("posted_at", 0) for c in state["clips"].values()
-                      if c["status"] == POSTED and c["seg"].get("talking")]
+                      if c["status"] == POSTED and own_video(c)]
         last = max(posted_own, default=0)
         gap_h = (time.time() - last) / 3600
         # the teacher's rule (2026-12-07): his own fresh videos must not wait in the line; one goes at the next
@@ -886,6 +887,11 @@ def queue_reminder(drive, state):
     save(drive, state)
 
 
+
+def own_video(c):
+    """The teacher's own iPhone video (not a student's phone video, which is edited the same way)."""
+    return bool(c["seg"].get("talking")) and not c["seg"].get("student_video")
+
 def own_video_reminder(drive, state):
     """Own videos (the teacher's iPhone videos) running out: one short reminder a week to shoot one."""
     import datetime as dt
@@ -894,10 +900,10 @@ def own_video_reminder(drive, state):
     week = now.strftime("%G-W%V")
     if now.hour < 11 or state.get("own_remind_week") == week:
         return
-    if not any(c["seg"].get("talking") for c in state["clips"].values()):
+    if not any(own_video(c) for c in state["clips"].values()):
         return  # the teacher has not started sending own videos yet
-    stock = sum(1 for c in state["clips"].values() if c["seg"].get("talking") and c["status"] in (APPROVED, PENDING))
-    if stock >= 2 or talking.inbox(drive):
+    stock = sum(1 for c in state["clips"].values() if own_video(c) and c["status"] in (APPROVED, PENDING))
+    if stock >= 2 or any(not f.get("student") for f, _ in talking.inbox(drive)):
         return
     tg.send_message("🎥 আপনার নিজের ভিডিও আর মাত্র " + str(stock).translate(BN_DIGITS) + "টা বাকি। সময় পেলে iPhone-এ "
                     "২-৩ মিনিটের একটা ভিডিও করে \"Daily Videos\" ফোল্ডারে রাখুন। একটা ভিডিও থেকেই কয়েকটা পোস্ট বানাবো।")
@@ -1190,8 +1196,8 @@ def read_telegram(drive, state):
                 if c.get("priority"):
                     pos = 1
                     when = bn_time(next_slots(state, 1)[-1])
-                elif c["seg"].get("talking"):  # own videos skip the line: about one a day
-                    pos = sum(1 for _, x in queue(state) if x["seg"].get("talking"))
+                elif own_video(c):  # own videos skip the line: about one a day
+                    pos = sum(1 for _, x in queue(state) if own_video(x))
                     when = bn_time(next_slots(state, min(pos, 1) + (pos - 1) * len(post_times()))[-1])
                 else:
                     pos = len(queue(state))
@@ -1404,12 +1410,13 @@ def talk_requeue(drive, state):
             continue
         old = [c for c in state["clips"].values() if c.get("source_name") == f["name"] and c.get("talking")]
         urgent = any(c.get("urgent") for c in old) or not old
+        student = any(c["seg"].get("student_video") for c in old)
         for c in old:
             if c["status"] not in (POSTED, CANCELLED):
                 c["status"] = CANCELLED
         state.get("sources", {}).pop(f["id"], None)
         state.get("talk_started", {}).pop(f["id"], None)
-        drive.move(f["id"], "drive_urgent" if urgent else "drive_talk_inbox")
+        drive.move(f["id"], "drive_student_inbox" if student else "drive_urgent" if urgent else "drive_talk_inbox")
         log(f"Own video back for a new edit: {f['name']} ({len(old)} earlier clips cancelled)")
     done.extend(names)
     save(drive, state)

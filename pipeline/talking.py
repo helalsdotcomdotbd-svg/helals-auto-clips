@@ -2,7 +2,11 @@
 style -> Telegram approval (same buttons as class clips) -> the same posting line, analytics and learning.
 
 Drive folders: drive_talk_inbox (normal videos) and drive_urgent (urgent: made first, can be posted at once with
-the "এখনই পোস্ট" button, and the finished file also goes to drive_urgent_ready, which the laptop downloads)."""
+the "এখনই পোস্ট" button, and the finished file also goes to drive_urgent_ready, which the laptop downloads).
+drive_student_inbox: practice videos that STUDENTS recorded on their phones and sent on WhatsApp; the teacher saves
+the good ones in the laptop folder "ছাত্রদের ভিডিও". Same edit style, but the student is named (never the teacher),
+their English is kept exactly as said, no nasheed/quote card/extra Shorts, and they wait in the normal posting line
+like class clips."""
 import html, json, subprocess, time
 from pathlib import Path
 
@@ -13,11 +17,13 @@ BN_DIGITS = str.maketrans("0123456789", "০১২৩৪৫৬৭৮৯")
 
 
 def inbox(drive):
-    """[(file, urgent)] waiting videos, urgent ones first."""
+    """[(file, urgent)] waiting videos: urgent ones first, then the teacher's own, then students' (file["student"])."""
     out = []
-    for key, urgent in (("drive_urgent", True), ("drive_talk_inbox", False)):
+    for key, urgent in (("drive_urgent", True), ("drive_talk_inbox", False), ("drive_student_inbox", False)):
+        if key not in CFG:
+            continue
         try:
-            out += [(f, urgent) for f in drive.list(key, video_only=True)]
+            out += [({**f, "student": key == "drive_student_inbox"}, urgent) for f in drive.list(key, video_only=True)]
         except Exception as e:
             log(f"talk inbox {key}: {e}")
     return out
@@ -50,6 +56,9 @@ def _seg_from_plan(plan, part=None):
         "topic_bn": plan.get("topic_bn", ""), "student_name": "", "is_testimonial": False, "cuts": [],
         "start_s": 0.0, "proofread": True,
     }
+    if plan.get("student_video"):
+        seg.update({"student_video": True, "speaker": "student", "language_spoken": "English",
+                    "student_name": plan.get("student_name_en", ""), "quote_bn": "", "is_islamic": False})
     if part:
         seg.update({"seo_title": part.get("seo_title") or seg["seo_title"],
                     "title_alt_bn": part.get("seo_title") or seg["title_alt_bn"],
@@ -148,13 +157,14 @@ def send(drive, state, cid, c, prep, voice, note="", do_review=True):
             log(f"urgent copy for the laptop failed: {e}")
     prev = run.telegram_copy(out, "short")
     dur, w, h = run.probe(prev)
-    head = "🚨 <b>জরুরি ভিডিও</b>\n" if c.get("urgent") else "🎙 <b>আপনার নিজের ভিডিও</b>\n"
+    head = ("🚨 <b>জরুরি ভিডিও</b>\n" if c.get("urgent") else
+            "🎓 <b>শিক্ষার্থীর পাঠানো ভিডিও</b>\n" if c["seg"].get("student_video") else "🎙 <b>আপনার নিজের ভিডিও</b>\n")
     c["msg_id"] = tg.send_video(prev, head + run.caption(c, note), buttons(cid, c.get("urgent")),
                                 width=w, height=h, duration=int(dur))
     c["status"] = run.PENDING
     s = c["seg"]
     try:
-        if s.get("quote_bn") and CFG.get("quote_cards", True):
+        if s.get("quote_bn") and CFG.get("quote_cards", True) and not s.get("student_video"):
             import talk_render as tr
             q = tr.quote_card(s["quote_bn"], WORK / f"{cid}_quote.jpg")
             tg.send_photo(q, "💬 কোট-কার্ড: এই ভিডিও Approve করলে আপনার কথাটা ছবি হিসেবেও Facebook-এ পোস্ট হবে।",
@@ -178,7 +188,9 @@ def make_new(drive, state, save, alert):
     if waiting[0][1] and time.time() < state.get("gemini_wait_until", 0) - 100 * 60:
         return False  # urgent: retried every ~20 minutes
     v, urgent = waiting[0]
-    log(f"Talking video {'(URGENT) ' if urgent else ''}{v['name']} ({int(v.get('size', 0)) // 1048576} MB)")
+    student = bool(v.get("student"))
+    log(f"Talking video {'(URGENT) ' if urgent else '(STUDENT) ' if student else ''}{v['name']} "
+        f"({int(v.get('size', 0)) // 1048576} MB)")
     voice, prep = WORK / "talk_voice.wav", WORK / "talk_prep.mp4"
     src = WORK / ("talk_src" + Path(v["name"]).suffix)
     started = state.setdefault("talk_started", {})
@@ -206,9 +218,14 @@ def make_new(drive, state, save, alert):
             return True
         paths = tr.chunk_audio(voice, chunks, WORK / "talk_chunks")
         try:
-            words = talk_ai.transcribe(chunks, paths)
-            plan = talk_ai.make_plan(chunks, words, analyze.LEARNED + talk_lessons(state))
-            plan = talk_ai.proofread_plan(plan)
+            words = talk_ai.transcribe(chunks, paths, student)
+            plan = talk_ai.make_plan(chunks, words, analyze.LEARNED + talk_lessons(state), student)
+            plan = talk_ai.proofread_plan(plan, student)
+            if student:
+                plan["student_video"] = True
+                plan["lower_name_bn"] = (plan.get("student_name_bn") or "").strip() or \
+                    CFG.get("student_name_default_bn", "আমাদের শিক্ষার্থী")
+                plan["lower_role_en"] = CFG.get("student_role_en", "Student, HELAL'S English Centre")
         except RuntimeError as e:
             state["gemini_wait_until"] = time.time() + (20 * 60 if urgent else 2 * 3600)
             if urgent:
@@ -224,26 +241,30 @@ def make_new(drive, state, save, alert):
         drive.move(v["id"], "drive_processed")
         started.pop(v["id"], None)
         state.setdefault("sources", {})[v["id"]] = {"name": v["name"], "more_sent": True, "testi_checked": True,
-                                                   "talking": True}
+                                                   "talking": True, "student": student}
         stamp = time.strftime("%y%m%d%H%M")
-        parts = [None] + [h for h in plan.get("highlights", [])[:3]
-                          if 0 <= h["first"] < h["last"] < len(chunks)]
+        parts = [None] + ([] if student else [h for h in plan.get("highlights", [])[:3]
+                                              if 0 <= h["first"] < h["last"] < len(chunks)])
         wkeys = {str(k): w for k, w in words.items()}
         for n, part in enumerate(parts, 1):
             cid = f"t{stamp}{n:02d}"
             seg = _seg_from_plan(plan, part)
             seg["talk"] = {"chunks": chunks, "words": wkeys, "plan": json.loads(json.dumps(plan)), "part": part,
                            "scene": sc}
+            if student:
+                cid = f"s{stamp}{n:02d}"
             c = {"seg": seg, "source_id": v["id"], "source_name": v["name"], "created": time.strftime("%Y-%m-%d"),
-                 "talking": True, "urgent": urgent, "talk_prep_id": prep_id}
+                 "talking": True, "urgent": urgent, "talk_prep_id": prep_id, "student": student}
             try:
                 note = "✂️ হাইলাইট Short (পুরো ভিডিও থেকে সেরা অংশ)" if part else ""
+                if student and int(plan.get("quality_score") or 0) < 5:
+                    note = "⚠️ ইংলিশ খুব পরিষ্কার নয় মনে হচ্ছে। ভালো লাগলে তবেই Approve করুন।"
                 send(drive, state, cid, c, prep, voice, note, do_review=True)
             except Exception as e:
                 import traceback
                 traceback.print_exc()
                 c["status"] = "error"
-                alert("talk_clip", f"আপনার ভিডিও <b>{html.escape(v['name'])}</b> এডিটে সমস্যা হয়েছে "
+                alert("talk_clip", f"{'শিক্ষার্থীর' if student else 'আপনার'} ভিডিও <b>{html.escape(v['name'])}</b> এডিটে সমস্যা হয়েছে "
                                    f"({html.escape(str(e))[:150]})। পরের রানে আবার চেষ্টা হবে না; Claude-কে জানান।", 3)
             state["clips"][cid] = c
             save(drive, state)
