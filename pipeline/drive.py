@@ -14,12 +14,41 @@ class Drive:
     def __init__(self):
         self.svc = build("drive", "v3", credentials=google_creds(), cache_discovery=False)
         self.root = self._folder(CFG["drive_root_folder"], None)
+        self._rename_old_folders()
         self.ids = {k: self._folder(CFG[k], self.root)
                     for k in ("drive_inbox", "drive_clips", "drive_posted", "drive_rejected", "drive_processed",
                           "drive_moments", "drive_edit_copies", "drive_talk_inbox", "drive_urgent",
                           "drive_urgent_ready", "drive_student_inbox") if k in CFG}
         if CFG.get("drive_ready"):
             self.ids["drive_ready"] = self._folder(CFG["drive_ready"], self.root)
+        self._sweep_old_folders()
+
+    def _find(self, name, parent):
+        safe = name.replace("'", "\\'")
+        return self._q(f"name = '{safe}' and mimeType = '{FOLDER}' and trashed = false and '{parent}' in parents")
+
+    def _rename_old_folders(self):
+        """The inbox folders got clear Bangla names (the teacher also uploads from the phone's Drive app).
+        The first run renames the old English folder, so its id and contents stay."""
+        for key, old in CFG.get("drive_old_names", {}).items():
+            if key in CFG and not self._find(CFG[key], self.root):
+                found = self._find(old, self.root)
+                if found:
+                    log(f"Renaming Drive folder {old} -> {CFG[key]}")
+                    self.svc.files().update(fileId=found[0]["id"], body={"name": CFG[key]}, fields="id").execute()
+
+    def _sweep_old_folders(self):
+        """An old uploader (laptop) may still create a folder with the old name: move what it put there into
+        the new folder and remove the empty old one."""
+        for key, old in CFG.get("drive_old_names", {}).items():
+            if key not in self.ids:
+                continue
+            for f in self._find(old, self.root):
+                for item in self._q(f"'{f['id']}' in parents and trashed = false"):
+                    self.svc.files().update(fileId=item["id"], addParents=self.ids[key],
+                                            removeParents=f["id"], fields="id").execute()
+                    log(f"Moved {item['name']} from old folder {old} -> {CFG[key]}")
+                self.svc.files().update(fileId=f["id"], body={"trashed": True}, fields="id").execute()
 
     def _q(self, q, order="createdTime"):
         out, token = [], None
