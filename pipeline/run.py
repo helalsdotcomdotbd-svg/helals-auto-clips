@@ -3,7 +3,7 @@
  2. Approved clips  -> upload to YouTube + Facebook, send the links back on Telegram.
     Cancelled clips -> moved to 4_Rejected.
     Edit requests   -> Gemini turns the instruction into changes, the clip is re-made and sent again.
- 3. New class video in Drive 1_Upload_Videos_Here -> Gemini finds every good part -> Short/Long videos
+ 3. New class video in Drive "01 ক্লাসের ভিডিও" -> Gemini finds every good part -> Short/Long videos
     are made, saved in 2_Clips_For_Approval and sent to Telegram with the three buttons.
 
 python run.py            -> everything

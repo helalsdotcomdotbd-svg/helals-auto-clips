@@ -1,9 +1,9 @@
 """Runs on the teacher's laptop (Windows Task Scheduler, every 30 minutes and at log-on).
 Sends NEW videos from the watched folders to Google Drive "HELAL Auto Clips", where the cloud system picks them up:
-  - class recordings (OBS folder)              -> 1_Upload_Videos_Here
-  - the teacher's own iPhone videos            -> 9_My_Own_Videos
-  - URGENT own videos (the "জরুরি" sub-folder)  -> 10_Urgent_Videos  (checked every minute, edited first)
-  - students' WhatsApp practice videos ("ছাত্রদের ভিডিও" sub-folder) -> 12_Student_Videos
+  - class recordings (OBS folder)              -> 01 ক্লাসের ভিডিও
+  - the teacher's own iPhone videos            -> 02 আমার ভিডিও
+  - URGENT own videos (the "জরুরি" sub-folder)  -> 03 জরুরি ভিডিও  (checked every minute, edited first)
+  - students' WhatsApp practice videos ("ছাত্রদের ভিডিও" sub-folder) -> 04 ছাত্রদের ভিডিও
 Finished urgent videos are downloaded back into "জরুরি\\এডিট করা".
 After an upload the cloud is told to start at once (a tiny signed "kick" through the relay).
 
@@ -62,9 +62,9 @@ def watched():
     paths = {str(Path(x["path"])).lower() for x in out}
     for p in sys.argv[1:]:
         if str(Path(p)).lower() not in paths:
-            out.append({"path": p, "drive": "1_Upload_Videos_Here"})
+            out.append({"path": p, "drive": "01 ক্লাসের ভিডিও"})
     if not out:
-        out = [{"path": r"D:\OBS", "drive": "1_Upload_Videos_Here"}]
+        out = [{"path": r"D:\OBS", "drive": "01 ক্লাসের ভিডিও"}]
     return out
 
 

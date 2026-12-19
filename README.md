@@ -2,7 +2,7 @@
 
 Runs on GitHub Actions every hour. No computer needed. Approval happens in Telegram (Approve / Cancel / Re-edit buttons).
 
-1. **Make:** takes the next class video from Drive `HELAL Auto Clips/1_Upload_Videos_Here`. Gemini listens to the audio (Bangla + English), finds every good part and decides:
+1. **Make:** takes the next class video from Drive `HELAL Auto Clips/01 ক্লাসের ভিডিও`. Gemini listens to the audio (Bangla + English), finds every good part and decides:
    - **Short**: 20-60 s highlight, rendered vertical 9:16 with brand title, logo, CTA.
    - **Long**: the complete practice/conversation with one student, landscape 16:9 with logo card, lower-third title and CTA at the end.
    It writes honest overlay titles plus SEO title, description, tags and hashtags. Each video is saved in `2_Clips_For_Approval` and sent to the Telegram bot with **Approve / Cancel / Re-edit** buttons. The class video moves to `5_Processed_Class_Videos`.
