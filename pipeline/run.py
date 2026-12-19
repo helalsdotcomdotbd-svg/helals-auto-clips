@@ -601,11 +601,14 @@ def post_times():
     def mins(t):
         h, m = map(int, t.split(":"))
         return h * 60 + m
-    out = list(learned)
+    out = []
+    for t in sorted(learned):  # 2026-12-19 the analytics gave 20:04 and 20:22: two posts 18 minutes apart
+        if all(abs(mins(t) - mins(x)) >= 110 for x in out):
+            out.append(t)
     for t in conf:
         if len(out) >= len(conf):
             break
-        if all(abs(mins(t) - mins(x)) >= 120 for x in out):
+        if all(abs(mins(t) - mins(x)) >= 110 for x in out):
             out.append(t)
     return sorted(out)
 
