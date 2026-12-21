@@ -451,14 +451,9 @@ def buffer_upload(video: Path, org: str) -> str:
     return r.json()["id"]
 
 
-def tiktok_buffer(video: Path, kind: str, title: str, description: str, tags=None):
-    """Post to TikTok through Buffer: goes public by itself about two minutes later, nobody has to tap Post."""
-    BUFFER_LAST["id"] = ""
-    org, channel = buffer_tiktok_channel()
-    asset = buffer_upload(video, org)
-    due = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(minutes=2)
-    fields = {"text": f"{title}\n\n{description}"[:2100], "channelId": channel, "id": asset,
-              "dueAt": due.strftime("%Y-%m-%dT%H:%M:%S.000Z")}
+def buffer_schedule(channel: str, asset: str, text: str, due: datetime.datetime) -> str:
+    """Put an uploaded video in Buffer's line for the given time (UTC); Buffer publishes it itself. Returns the post id."""
+    fields = {"text": text[:2100], "channelId": channel, "id": asset, "dueAt": due.strftime("%Y-%m-%dT%H:%M:%S.000Z")}
     f = {k: json.dumps(v, ensure_ascii=False) for k, v in fields.items()}  # JSON strings are valid GraphQL strings
     d = buffer_query("mutation { createPost(input: { text: %(text)s, channelId: %(channelId)s, "
                      "schedulingType: automatic, mode: customScheduled, dueAt: %(dueAt)s, "
@@ -466,8 +461,17 @@ def tiktok_buffer(video: Path, kind: str, title: str, description: str, tags=Non
                      "{ ... on PostActionSuccess { post { id } } ... on MutationError { message } } }" % f)["createPost"]
     if not d.get("post"):
         raise RuntimeError(f"Buffer: {d.get('message', '')[:200]}")
-    BUFFER_LAST["id"] = d["post"]["id"]
-    return f"buffer:{d['post']['id']} (২ মিনিটের মধ্যে নিজে পোস্ট হবে)"
+    return d["post"]["id"]
+
+
+def tiktok_buffer(video: Path, kind: str, title: str, description: str, tags=None):
+    """Post to TikTok through Buffer: goes public by itself about two minutes later, nobody has to tap Post."""
+    BUFFER_LAST["id"] = ""
+    org, channel = buffer_tiktok_channel()
+    asset = buffer_upload(video, org)
+    due = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(minutes=2)
+    BUFFER_LAST["id"] = buffer_schedule(channel, asset, f"{title}\n\n{description}", due)
+    return f"buffer:{BUFFER_LAST['id']} (২ মিনিটের মধ্যে নিজে পোস্ট হবে)"
 
 
 def buffer_post_status(post_id: str):
