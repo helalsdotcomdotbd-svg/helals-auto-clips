@@ -1,6 +1,10 @@
 """Publish one approved video to YouTube and the Facebook Page.
 Short (vertical) -> YouTube Short + Facebook Reel. Long (landscape) -> normal YouTube video + Facebook video."""
+import base64
+import datetime
+import json
 import os
+import urllib.parse
 from pathlib import Path
 
 import requests
@@ -430,3 +434,96 @@ def tiktok(video: Path, kind: str, title: str, description: str, tags=None):
                 "Content-Range": f"bytes {start}-{end}/{size}"})
             r.raise_for_status()
     return f"tiktok:{pid}" + (" (TikTok অ্যাপের ইনবক্সে, Post চাপুন)" if mode != "direct" else "")
+
+
+# ---------- TikTok through Buffer (free plan): Buffer's own TikTok app may post publicly, ours may not ----------
+BUFFER_API = "https://api.buffer.com"
+BUFFER_UPLOAD = "https://uploads.buffer.com/uploads"
+BUFFER_PART = 50 * 1024 * 1024  # Buffer takes at most 100 MB in one request
+BUFFER_LAST = {"id": ""}  # Buffer post id of the last video sent, so a later run can check that it really went out
+
+
+def buffer_on() -> bool:
+    return CFG.get("tiktok_mode") == "buffer" and bool(os.environ.get("BUFFER_API_KEY"))
+
+
+def _buffer_headers():
+    return {"Authorization": f"Bearer {os.environ['BUFFER_API_KEY']}"}
+
+
+def buffer_query(query: str, variables=None):
+    r = requests.post(BUFFER_API, headers=_buffer_headers(), json={"query": query, "variables": variables or {}},
+                      timeout=90)
+    try:
+        d = r.json()
+    except ValueError:
+        d = {}
+    if d.get("errors"):
+        raise RuntimeError(f"Buffer: {d['errors'][0].get('message', '')[:200]}")
+    r.raise_for_status()
+    return d["data"]
+
+
+def buffer_tiktok_channel():
+    """(organization id, channel id) of the TikTok account connected in Buffer."""
+    for org in buffer_query("query { account { organizations { id } } }")["account"]["organizations"]:
+        channels = buffer_query("query { channels(input: { organizationId: %s }) { id service isDisconnected } }"
+                                % json.dumps(org["id"]))["channels"]
+        for ch in channels:
+            if str(ch["service"]).lower() == "tiktok":
+                if ch.get("isDisconnected"):
+                    raise RuntimeError("Buffer: TikTok channel disconnected")
+                return org["id"], ch["id"]
+    raise RuntimeError("Buffer: no TikTok channel connected")
+
+
+def buffer_upload(video: Path, org: str) -> str:
+    """Send the file to Buffer (resumable "tus" upload) and return its asset id."""
+    size = video.stat().st_size
+    b64 = lambda t: base64.b64encode(t.encode()).decode()
+    r = requests.post(BUFFER_UPLOAD, timeout=120, headers={
+        **_buffer_headers(), "Tus-Resumable": "1.0.0", "Upload-Length": str(size),
+        "Upload-Metadata": f"filename {b64('video.mp4')},organizationId {b64(org)}"})
+    r.raise_for_status()
+    url = urllib.parse.urljoin(BUFFER_UPLOAD, r.headers["Location"])
+    if urllib.parse.urlparse(url).hostname != "uploads.buffer.com":  # the key goes to Buffer only
+        raise RuntimeError("Buffer: unexpected upload address")
+    sent = 0
+    with open(video, "rb") as f:
+        while sent < size:
+            part = f.read(BUFFER_PART)
+            r = requests.patch(url, data=part, timeout=900, headers={
+                **_buffer_headers(), "Tus-Resumable": "1.0.0", "Upload-Offset": str(sent),
+                "Content-Type": "application/offset+octet-stream"})
+            r.raise_for_status()
+            sent += len(part)
+    return r.json()["id"]
+
+
+def buffer_schedule(channel: str, asset: str, text: str, due: datetime.datetime) -> str:
+    """Put an uploaded video in Buffer's line for the given time (UTC); Buffer publishes it itself. Returns the post id."""
+    fields = {"text": text[:2100], "channelId": channel, "id": asset, "dueAt": due.strftime("%Y-%m-%dT%H:%M:%S.000Z")}
+    f = {k: json.dumps(v, ensure_ascii=False) for k, v in fields.items()}  # JSON strings are valid GraphQL strings
+    d = buffer_query("mutation { createPost(input: { text: %(text)s, channelId: %(channelId)s, "
+                     "schedulingType: automatic, mode: customScheduled, dueAt: %(dueAt)s, "
+                     "assets: [{ video: { id: %(id)s } }] }) "
+                     "{ ... on PostActionSuccess { post { id } } ... on MutationError { message } } }" % f)["createPost"]
+    if not d.get("post"):
+        raise RuntimeError(f"Buffer: {d.get('message', '')[:200]}")
+    return d["post"]["id"]
+
+
+def tiktok_buffer(video: Path, kind: str, title: str, description: str, tags=None):
+    """Post to TikTok through Buffer: goes public by itself about two minutes later, nobody has to tap Post."""
+    BUFFER_LAST["id"] = ""
+    org, channel = buffer_tiktok_channel()
+    asset = buffer_upload(video, org)
+    due = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(minutes=2)
+    BUFFER_LAST["id"] = buffer_schedule(channel, asset, f"{title}\n\n{description}", due)
+    return f"buffer:{BUFFER_LAST['id']} (২ মিনিটের মধ্যে নিজে পোস্ট হবে)"
+
+
+def buffer_post_status(post_id: str):
+    """(status in small letters, link on TikTok)"""
+    p = buffer_query("query { post(input: { id: %s }) { status externalLink } }" % json.dumps(post_id))["post"]
+    return str(p["status"]).lower(), p.get("externalLink") or ""
