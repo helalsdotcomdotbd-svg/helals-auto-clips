@@ -108,7 +108,7 @@
   "talk_style_note": "Approved by the teacher 2026-12-07 (Quran update sample v4 + hook motion text, English pop-ups, light bg blur, vertical 9:16). DeepFilterNet3 before gain. Nasheed (vocal only, Pixabay SufiSama99 133345) only for Islamic topics.",
   "upload_to_instagram": true,
   "upload_to_tiktok": true,
-  "tiktok_mode": "inbox",
+  "tiktok_mode": "buffer",
   "quote_cards": true,
   "quote_time_bd": "12:30",
   "thumbnail_ab_test": true,

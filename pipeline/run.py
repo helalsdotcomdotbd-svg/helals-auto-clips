@@ -832,8 +832,8 @@ def publish_approved(drive, state, retry=None):
                                     s["seo_title"], desc))
             except Exception as e:
                 log(f"Instagram accounts: {e}")
-        if secs <= 600 and CFG.get("upload_to_tiktok", True) and pub.TIKTOK.get("refresh_token"):
-            targets.append(("TikTok", True, pub.tiktok, s["seo_title"], " ".join(hashtags.split()[:5])))
+        if secs <= 600 and CFG.get("upload_to_tiktok", True) and (pub.buffer_on() or pub.TIKTOK.get("refresh_token")):
+            targets.append(("TikTok", True, pub.tiktok_buffer if pub.buffer_on() else pub.tiktok, s["seo_title"], " ".join(hashtags.split()[:5])))
         for name, enabled, fn, title, text in targets:
             if not enabled or links.get(name):
                 continue
@@ -841,6 +841,8 @@ def publish_approved(drive, state, retry=None):
                 links[name] = fn(local, s["kind"], title, text, tags)
                 if name.startswith("Instagram") and pub.LAST_IG.get("id"):
                     c.setdefault("ig_media", {})[name] = [pub.LAST_IG["id"], fn.keywords.get("page")]
+                if fn is pub.tiktok_buffer:
+                    state.setdefault("buffer_checks", {})[pub.BUFFER_LAST["id"]] = {"cid": cid, "at": time.time()}
                 if name == "YouTube" and s["kind"] == "long" and thumb:
                     import growth
                     growth.start_ab(drive, c, local, thumb)
@@ -1435,6 +1437,33 @@ def laptop_kick_key(drive, state):
     save(drive, state)
 
 
+def check_buffer(state):
+    """Did the TikTok videos sent through Buffer really go out? If not, tell the teacher (never sent twice)."""
+    import publish as pub
+    checks = state.get("buffer_checks") or {}
+    if not checks or not pub.buffer_on():
+        return
+    for post_id, item in list(checks.items()):
+        age = time.time() - item["at"]
+        if age < 5 * 60:
+            continue
+        try:
+            status, link = pub.buffer_post_status(post_id)
+        except Exception as e:
+            log(f"Buffer check failed: {e}")
+            status, link = "", ""
+        if status == "sent":
+            log(f"{item['cid']} TikTok is public {link}")
+            c = state["clips"].get(item["cid"])
+            if c and link:
+                c.setdefault("links", {})["TikTok"] = link
+            checks.pop(post_id)
+        elif status == "error" or age > 24 * 3600:
+            log(f"{item['cid']} TikTok through Buffer not published (status {status or 'unknown'})")
+            alert("buffer_post", "একটা ভিডিও TikTok-এ পোস্ট হয়নি, বাকি জায়গায় ঠিকমতো গেছে। Claude-কে বলুন, দেখে দেবে।", 24)
+            checks.pop(post_id)
+
+
 def load_tiktok_login(drive):
     """TikTok login (made once on the laptop) lives in Drive tiktok_login.json; a new refresh token is saved back."""
     import publish as pub
@@ -1692,6 +1721,7 @@ def main():
             publish_approved(drive, state, retry=[item])
         except Exception as e:
             log(f"extra platforms retry failed: {e}")
+    check_buffer(state)
     redo_edits(drive, state)
     do_requests(drive, state)
     save_tiktok_login(drive)
