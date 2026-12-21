@@ -48,15 +48,39 @@ def try_upload(video, page, ig):
                           headers={"Authorization": f"OAuth {token}", "offset": "0",
                                    "file_size": str(video.stat().st_size)}, data=f, timeout=600)
     took = f"{time.time() - t:.0f} s"
-    if not r.ok:
-        return f"UPLOAD FAILED {r.status_code} after {took}: {r.text[:200]}"
-    for _ in range(30):
+    first = "upload ok" if r.ok else f"UPLOAD FAILED {r.status_code}"
+    return f"{first} in {took}, {wait(cont, token, 6 if not r.ok else 30)}"
+
+
+def wait(cont, token, tries):
+    """Instagram's own word on the upload, also after an error answer (it may still be working on the video)."""
+    t, seen = time.time(), []
+    for _ in range(tries):
         st = requests.get(f"{pub.FB_API}/{cont}", params={"fields": "status_code,status", "access_token": token},
                           timeout=60).json()
-        if st.get("status_code") != "IN_PROGRESS":
+        code = st.get("status_code")
+        if not seen or seen[-1] != code:
+            seen.append(code)
+        if code in ("FINISHED", "ERROR", "EXPIRED"):
             break
         time.sleep(10)
-    return f"upload ok in {took}, status {st.get('status_code')}"
+    return f"status {' > '.join(map(str, seen))} ({str(st.get('status'))[:120]}) in {time.time() - t:.0f} s"
+
+
+def try_url(c, page, ig):
+    """Instagram fetches the video by itself from our own public Facebook post (no 30 s limit on an upload)."""
+    token = pub.page_token(pub.FB_STATE, page)
+    vid = c["links"]["Facebook"].rstrip("/").split("/")[-1]
+    r = requests.get(f"{pub.FB_API}/{vid}", params={"fields": "source,length", "access_token": token}, timeout=60)
+    url = r.json().get("source") if r.ok else None
+    if not url:
+        return f"Facebook gives no file link ({r.status_code})"
+    size = requests.head(url, timeout=60).headers.get("content-length")
+    r = requests.post(f"{pub.FB_API}/{ig}/media", data={"media_type": "REELS", "video_url": url, "caption": "test",
+                                                        "access_token": token}, timeout=60)
+    if not r.ok:
+        return f"container refused {r.status_code} {r.json().get('error', {}).get('code')}"
+    return f"file {int(size or 0) / 1e6:.1f} MB, {wait(r.json()['id'], token, 40)}"
 
 
 def main():
@@ -76,9 +100,12 @@ def main():
             print(cid, "not in Drive:", type(e).__name__)
             continue
         print(f"== {cid} {c['seg']['kind']} {src.stat().st_size / 1e6:.1f} MB {probe(src)}", flush=True)
-        versions = [("original", src), ("original again", src),
-                    ("1920 re-encoded", encode(src, "a", 1920, 23, 5000)),
-                    ("1280 small", encode(src, "b", 1280, 24, 2000)), ("original 3rd", src)]
+        for n in (1, 2):
+            try:
+                print(f"   from Facebook link, try {n}: {try_url(c, page, ig)}", flush=True)
+            except Exception as e:
+                print(f"   from Facebook link: error {type(e).__name__}", flush=True)
+        versions = [("original", src), ("854 small", encode(src, "c", 854, 24, 1200))]
         for name, v in versions:
             try:
                 res = try_upload(v, page, ig)
