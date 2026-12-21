@@ -7,7 +7,7 @@ import requests
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload
 
-from common import CFG, google_creds
+from common import CFG, google_creds, log
 
 FB_API = "https://graph.facebook.com/v21.0"
 
@@ -248,17 +248,59 @@ def _ig_copy(video: Path) -> Path:
     return out
 
 
+# Instagram processes the upload while we wait and gives up after about 30 seconds (ProcessingFailedError). Longer
+# full-HD class clips hit that limit whatever their file size (tested 2026-12-21 with tools/ig_test.py: 141 s at
+# 1920 px failed 4 of 4, at 854 px it passed). So a refused video is tried again with a smaller picture.
+IG_SMALLER = [(1280, 2000), (854, 1200), (640, 800)]  # longest side in px, max video kbit/s
+
+
+class InstagramRefused(RuntimeError):
+    """The upload was refused, so nothing is published and trying another version is safe."""
+
+
+def _ig_smaller(video: Path, side: int, kbps: int) -> Path:
+    import subprocess
+    out = video.with_name(f"{video.stem}_ig{side}.mp4")
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", str(video),
+                    "-vf", f"scale='if(gt(iw,ih),min({side},iw),-2)':'if(gt(iw,ih),-2,min({side},ih))',"
+                           "fps=30,format=yuv420p",
+                    "-c:v", "libx264", "-preset", "veryfast", "-profile:v", "high", "-crf", "24",
+                    "-maxrate", f"{kbps}k", "-bufsize", f"{kbps * 2}k", "-g", "60",
+                    "-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2", "-movflags", "+faststart",
+                    str(out)], check=True)
+    return out
+
+
 def instagram(video: Path, kind: str, title: str, description: str, tags=None, page: str = "", ig: str = ""):
-    """Post a Reel (vertical video). Resumable upload of the local file, then publish when Instagram is ready."""
-    small = _ig_copy(video)
+    """Post a Reel. Resumable upload of the local file, then publish when Instagram is ready."""
+    cont = _ig_upload_any(video, (title + "\n\n" + description)[:2150], page, ig)
+    return _ig_publish(cont, page, ig)
+
+
+def _ig_upload_any(video: Path, caption: str, page: str, ig: str) -> str:
+    """Upload the video, with a smaller picture each time Instagram refuses it. Returns the unpublished upload's id."""
+    first = _ig_copy(video)
     try:
-        return _instagram(small, caption=(title + "\n\n" + description)[:2150], page=page, ig=ig)
+        for step in [None, *IG_SMALLER]:
+            v = _ig_smaller(video, *step) if step else first
+            try:
+                cont = _ig_upload(v, caption, page, ig)
+                if step:
+                    log(f"Instagram accepted the {step[0]} px copy")
+                return cont
+            except InstagramRefused as e:
+                last = e
+                log(f"Instagram refused the {f'{step[0]} px copy' if step else 'video'}: {str(e)[:160]}")
+            finally:
+                if v not in (video, first):
+                    v.unlink(missing_ok=True)
+        raise last
     finally:
-        if small != video:
-            small.unlink(missing_ok=True)
+        if first != video:
+            first.unlink(missing_ok=True)
 
 
-def _instagram(video: Path, caption: str, page: str, ig: str):
+def _ig_upload(video: Path, caption: str, page: str, ig: str) -> str:
     import time
     token = page_token(FB_STATE, page)
     r = requests.post(f"{FB_API}/{ig}/media", data={"media_type": "REELS", "upload_type": "resumable",
@@ -270,6 +312,8 @@ def _instagram(video: Path, caption: str, page: str, ig: str):
         r = requests.post(f"https://rupload.facebook.com/ig-api-upload/v21.0/{cont}",
                           headers={"Authorization": f"OAuth {token}", "offset": "0",
                                    "file_size": str(video.stat().st_size)}, data=f, timeout=1800)
+    if r.status_code == 400 and "ProcessingFailedError" in r.text:
+        raise InstagramRefused(f"ProcessingFailedError {r.text[:200]}")
     r.raise_for_status()
     for _ in range(90):  # Instagram processes the video (usually under 2 minutes)
         st = requests.get(f"{FB_API}/{cont}", params={"fields": "status_code,status", "access_token": token},
@@ -277,8 +321,13 @@ def _instagram(video: Path, caption: str, page: str, ig: str):
         if st.get("status_code") == "FINISHED":
             break
         if st.get("status_code") in ("ERROR", "EXPIRED"):
-            raise RuntimeError(f"Instagram could not process the video: {st.get('status')}")
+            raise InstagramRefused(f"Instagram could not process the video: {st.get('status')}")
         time.sleep(10)
+    return cont
+
+
+def _ig_publish(cont: str, page: str, ig: str):
+    token = page_token(FB_STATE, page)
     r = requests.post(f"{FB_API}/{ig}/media_publish", data={"creation_id": cont, "access_token": token}, timeout=120)
     r.raise_for_status()
     mid = r.json()["id"]
