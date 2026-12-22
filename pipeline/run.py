@@ -1707,7 +1707,7 @@ def main():
         pending_updates = [u for u in tg.get_updates(state["tg_offset"]) if not u.get("kick")]
         log(f"Telegram updates waiting: {len(pending_updates)}")
         import talking
-        waiting_talk = talking.inbox(drive) if tg.CHAT_ID else []
+        waiting_talk = talking.inbox(drive, state) if tg.CHAT_ID else []
         wait_until = state.get("gemini_wait_until", 0)
         talk_waiting = any((urgent and time.time() >= wait_until - 100 * 60) or time.time() >= wait_until
                            for _, urgent in waiting_talk)
