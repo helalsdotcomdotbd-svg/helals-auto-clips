@@ -1,12 +1,12 @@
 """Gemini for the teacher's own talking videos: exact Bangla transcript per speech piece, then an editor's plan
 (what to cut, the hook, captions with gold key words, pop-up cards, texts for posting)."""
-import json, os
+import json, os, re
 from pathlib import Path
 from typing import List, Optional
 
 from pydantic import BaseModel
 
-from common import CFG, log
+from common import CFG, foreign_letters, log
 
 AUDIENCE = """HELAL'S English Centre is a Bangladeshi spoken-English school. Founder and teacher: হেলাল উদ্দিন.
 Audience: Bangladeshi expatriates (প্রবাসী) in the Middle East, Malaysia, Singapore, Europe and people planning to go
@@ -207,14 +207,18 @@ def _client():
     return genai.Client(api_key=os.environ["GEMINI_API_KEY"], http_options=types.HttpOptions(api_version="v1beta", timeout=600000))
 
 
-def _generate(contents, schema, temperature=0.2):
-    """Ask Gemini; on "busy" wait and retry, on a model's free limit try the next model, then the next key."""
+def _generate(contents, schema, temperature=0.2, first=None):
+    """Ask Gemini; on "busy" wait and retry, on a model's free limit try the next model, then the next key.
+    first: the model to ask first (the others stay as reserve)."""
     from google.genai import types
     import analyze
     keys = [os.environ["GEMINI_API_KEY"]] + [k for k in os.environ.get("GEMINI_ALL_KEYS", "").split(",")
                                              if k and k != os.environ["GEMINI_API_KEY"]]
     models = [m for m in dict.fromkeys([CFG["gemini_model"]] + CFG.get("gemini_fallback_models", []))
               if m not in analyze.DEAD]
+    if first in models:
+        models = [first] + [m for m in models if m != first]
+    odd = 0  # answers with letters of another script (the light model once wrote Tamil inside a Bangla word)
     for key in keys:
         os.environ["GEMINI_API_KEY"] = key
         client = _client()
@@ -229,6 +233,10 @@ def _generate(contents, schema, temperature=0.2):
                     model=m, contents=contents,
                     config=types.GenerateContentConfig(response_mime_type="application/json",
                                                        response_schema=schema, temperature=temperature))
+                if foreign_letters(str(json.loads(r.text))) and odd < 2:
+                    odd += 1
+                    log(f"  Gemini ({m}) wrote letters of another script: asked again")
+                    continue
                 return json.loads(r.text)
             except Exception as e:
                 msg = str(e)
@@ -244,13 +252,13 @@ def _generate(contents, schema, temperature=0.2):
     raise RuntimeError("Gemini busy or free limit reached")
 
 
-def transcribe(chunks, paths: List[Path], student=False):
+def transcribe(chunks, paths: List[Path]):
     """{i: {"text", "kind"}} for every speech piece (pieces sent as separate audio parts, so times are exact)."""
     from google.genai import types
     out = {}
     batch = 150  # one request for a normal video (free Gemini allows only a few requests a day)
     for b in range(0, len(paths), batch):
-        contents = [STUDENT_TRANSCRIBE if student else TRANSCRIBE]
+        contents = [TRANSCRIBE]
         for i in range(b, min(len(paths), b + batch)):
             s, e = chunks[i]
             contents.append(f"Piece {i} ({e - s:.1f} s):")
@@ -261,6 +269,108 @@ def transcribe(chunks, paths: List[Path], student=False):
             if b <= p["i"] < b + batch:
                 out[p["i"]] = {"text": p["text"].strip(), "kind": p.get("kind", "speech")}
     return out
+
+
+# ---------- students' videos: the subtitles must be exactly what is heard ----------
+# 2026-12-22, five student videos had wrong English subtitles: all 20-66 pieces were heard in ONE request (by the
+# light model, the main one was out of free quota), so words were misheard or landed on the neighbour's number;
+# then the plan step rewrote the subtitles from that text without ever hearing the voice. Now: few pieces per
+# request with the whole recording for context, two separate listenings, a third for the pieces where they differ,
+# and the subtitles are taken word for word from the result.
+STUDENT_BATCH = 15
+
+FULL_NOTE = """
+
+First comes the FULL recording: use it only to understand the sentences and the speaker's accent. Then the numbered
+pieces. A sentence is often split over two or more pieces: write under each number ONLY the words that are heard in
+that piece's own audio, never words of the piece before or after it."""
+
+JUDGE = STUDENT_AUDIENCE + """
+
+Two people wrote down what the student says in some short pieces, and they do not agree. First comes the FULL
+recording (only for context), then each piece's own audio with both versions. Listen to each piece carefully and
+write exactly what is heard in it: one of the versions, or your own if both are wrong. Only the words heard in that
+piece, never words of the piece before or after it. English in English letters, exactly as said, with the student's
+own grammar (never corrected); Bangla words in Bangla script; fillers too ("uh", "um").
+kind: "speech" (real words), "filler" (only hesitation sounds) or "noise" (no speech). One entry per piece."""
+
+FILLER = re.compile(r"(?<![\w'\u0980-\u09FF])(?:u+h+m*|u+m+|e+r+m+|h+m+|m+h*m+|উম+|আ+)(?![\w'\u0980-\u09FF])[,.…]*\s*", re.I)
+
+
+def _plain(text):
+    """Only the words, for comparing two texts."""
+    text = FILLER.sub("", (text or "").replace("*", "").replace("’", "'"))
+    return re.findall(r"[a-z0-9']+|[\u0980-\u09FF]+", text.lower())
+
+
+def _listen(prompt, chunks, paths, full, ids, note=None, first=None):
+    """One request: the full recording + the pieces in ids -> {i: {"text", "kind"}}."""
+    from google.genai import types
+
+    def audio(p):
+        return types.Part.from_bytes(data=p.read_bytes(), mime_type="audio/mp3")
+    contents = [prompt, "FULL recording:", audio(full)]
+    for i in ids:
+        s, e = chunks[i]
+        contents += [f"Piece {i} ({e - s:.1f} s){note(i) if note else ''}:", audio(paths[i])]
+    r = _generate(contents, Transcript, 0.1, first)
+    return {p["i"]: {"text": p["text"].strip(), "kind": p.get("kind", "speech")}
+            for p in r.get("pieces", []) if p["i"] in ids}
+
+
+def _listen_all(name, prompt, chunks, paths, full, ids, memo, note=None, first=None):
+    """All pieces in small groups; what was heard stays in memo (saved), missing pieces are asked once more."""
+    got = memo.setdefault(name, {})
+    for _ in range(2):
+        left = [i for i in ids if str(i) not in got]
+        for b in range(0, len(left), STUDENT_BATCH):
+            part = left[b:b + STUDENT_BATCH]
+            log(f"  Gemini listening ({name}) to {len(part)} pieces from {part[0]}")
+            got.update({str(i): w for i, w in _listen(prompt, chunks, paths, full, part, note, first).items()})
+    left = [i for i in ids if str(i) not in got]
+    if left:
+        raise RuntimeError(f"Gemini left out {len(left)} pieces")
+    return {i: got[str(i)] for i in ids}
+
+
+def _too_fast(words, seconds):
+    return len(words) > 3 + 5.5 * seconds  # nobody speaks so fast: words of another piece are in it
+
+
+def hear_student(chunks, paths, full, memo):
+    """{i: {"text", "kind"}}: two separate listenings, and a third one where they do not agree."""
+    ids = list(range(len(chunks)))
+    models = [CFG["gemini_model"]] + [m for m in CFG.get("gemini_fallback_models", []) if m != CFG["gemini_model"]]
+    a = _listen_all("first", STUDENT_TRANSCRIBE + FULL_NOTE, chunks, paths, full, ids, memo)
+    # the second listening starts with the other model: it makes other mistakes, and saves the main free quota
+    b = _listen_all("second", STUDENT_TRANSCRIBE + FULL_NOTE, chunks, paths, full, ids, memo, first=models[-1])
+    odd = [i for i in ids if _plain(a[i]["text"]) != _plain(b[i]["text"])
+           or _too_fast(_plain(a[i]["text"]), chunks[i][1] - chunks[i][0])]
+    log(f"  the two listenings differ in {len(odd)} of {len(ids)} pieces")
+    if odd:
+        a.update(_listen_all("third", JUDGE, chunks, paths, full, odd, memo,
+                             lambda i: f' version A: "{a[i]["text"]}" version B: "{b[i]["text"]}"'))
+    return a
+
+
+def exact_captions(plan, words):
+    """The subtitles = the heard words, only without fillers; the plan only says which words are gold. English cards
+    stay only if the student really says that sentence in a kept piece."""
+    gold = {c["i"]: re.findall(r"\*([^*]+)\*", c.get("text") or "") for c in plan.get("captions", [])}
+    drop, caps = set(plan.get("drop", [])), []
+    for i in sorted(words):
+        text = re.sub(r"\s+", " ", FILLER.sub("", words[i]["text"].replace("*", ""))).strip(" ,")
+        if words[i]["kind"] != "speech" or not text:
+            continue
+        for g in gold.get(i, [])[:2]:
+            text = re.sub(rf"(?<![\w*\u0980-\u09FF]){re.escape(g.strip())}(?![\w*\u0980-\u09FF])",
+                          lambda m: f"*{m.group(0)}*", text, count=1, flags=re.I) if g.strip() else text
+        caps.append({"i": i, "text": text})
+    plan["captions"] = caps
+    said = " " + " ".join(" ".join(_plain(c["text"])) for c in caps if c["i"] not in drop) + " "
+    plan["popups"] = [p for p in plan.get("popups", []) if p.get("style") != "english"
+                      or f' {" ".join(_plain(p["text"]))} ' in said]
+    return plan
 
 
 def make_plan(chunks, words, learned="", student=False):
@@ -384,7 +494,8 @@ Never guess the student's gender (use শিক্ষার্থী)."""
 
 def proofread_plan(plan, student=False):
     """Second, separate check of every on-screen word (the teacher saw wrong words in an earlier video)."""
-    texts = {"captions": plan.get("captions", []), "popups": plan.get("popups", []),
+    english = [p["text"] for p in plan.get("popups", [])]
+    texts = {"captions": [] if student else plan.get("captions", []), "popups": plan.get("popups", []),
              "hook_text_bn": (plan.get("hook") or {}).get("text_bn", ""),
              **{k: plan.get(k, "") for k in ("intro_title_bn", "intro_sub_bn", "end_title_bn", "end_sub_bn")}}
     try:
@@ -397,10 +508,13 @@ def proofread_plan(plan, student=False):
         return plan
     old = {c["i"] for c in plan.get("captions", [])}
     caps = [c for c in r.get("captions", []) if c.get("i") in old and c.get("text")]
-    if len(caps) >= 0.9 * len(old):
+    if not student and len(caps) >= 0.9 * len(old):
         plan["captions"] = caps
     if len(r.get("popups", [])) == len(plan.get("popups", [])):
         plan["popups"] = r["popups"]
+        for p, t in zip(plan["popups"], english):  # a student's own words are never "corrected"
+            if student and p.get("style") == "english":
+                p["text"] = t
     if r.get("hook_text_bn"):
         plan.setdefault("hook", {})["text_bn"] = r["hook_text_bn"]
     for k in ("intro_title_bn", "intro_sub_bn", "end_title_bn", "end_sub_bn"):

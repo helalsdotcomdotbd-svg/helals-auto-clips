@@ -12,7 +12,7 @@ python run.py --check    -> only print whether there is work (used to skip the h
 import functools, html, json, os, re, subprocess, sys, time
 from pathlib import Path
 
-from common import CFG, WORK, log, fix_brand_seg
+from common import CFG, WORK, log, fix_brand_seg, foreign_letters
 import telegram as tg
 
 PENDING, AWAIT_EDIT, EDIT_REQ, APPROVED, POSTED, CANCELLED, ERROR = (
@@ -676,6 +676,41 @@ def bn_time(t):
     return f"{day} {part} {h}টা{'' if t.minute == 0 else ':' + str(t.minute).zfill(2)}".translate(BN_DIGITS)
 
 
+NOW_RE = re.compile(r"^\s*(এখনই|এখনি|এক্ষুনি)(\s+পোস্ট(\s+(করো|করুন|কর|দাও|দিন))?)?\s*[।.!]*\s*$")
+
+
+def clean_letters(seg):
+    """2026-12-22: the light Gemini model put Tamil letters inside a Bangla word. Before posting: ask for a
+    correction, and a word that still has foreign letters is left out."""
+    keys = ("seo_title", "title_alt_bn", "description_bn", "caption_alt_bn", "tags", "hashtags")
+    if not any(foreign_letters(seg.get(k)) for k in keys):
+        return
+    log("Foreign letters in the post texts: correcting")
+    try:
+        from analyze import proofread
+        proofread(seg)
+    except Exception as e:
+        log(f"proofread failed: {e}")
+    for k in keys:
+        v = seg.get(k)
+        if isinstance(v, list):
+            seg[k] = [x for x in v if not foreign_letters(x)]
+        elif foreign_letters(v):
+            seg[k] = "\n".join(" ".join(w for w in line.split(" ") if not foreign_letters(w)) for line in v.split("\n"))
+
+
+def tell_front_line(state):
+    """Student videos approved before they were moved forward: show the new posting time and the "now" button."""
+    front = [(cid, c) for cid, c in queue(state) if front_line(c)]
+    for n, (cid, c) in enumerate(front):
+        if c.get("front_told") or c.get("now") or not c.get("msg_id"):
+            continue
+        when = bn_time(next_slots(state, 2 * n + 1)[-1])
+        tg.edit_caption(c["msg_id"], caption(c, f"✅ Approve হয়েছে · লাইনের সামনে আনা হয়েছে · পোস্ট হবে আনুমানিক {when}"
+                                             .translate(BN_DIGITS)), tg.queued_buttons(cid))
+        c["front_told"] = True
+
+
 def held(cid):
     """A clip the teacher wants out only at a set time (config hold_until, Bangladesh time 'YYYY-MM-DD HH:MM')."""
     import datetime as dt
@@ -691,6 +726,12 @@ def queue(state):
                   key=lambda x: x[1].get("approved_at", 0))
 
 
+def front_line(c):
+    """Students' phone videos the teacher wants out in 2-3 days instead of at the end of the line (2026-12-23):
+    config student_front_until = the last making date this counts for."""
+    return bool(c["seg"].get("student_video")) and c.get("created", "9") <= CFG.get("student_front_until", "")
+
+
 def pick_for_slot(state, slot):
     q = queue(state)
     if not q:
@@ -698,9 +739,17 @@ def pick_for_slot(state, slot):
     pri = [x for x in q if x[1].get("priority")]
     if pri:  # a video the teacher asked to post first (e.g. a time-sensitive announcement)
         return [pri[0]]
+    # every second posting time (about 2 a day) takes one of these student videos, the others stay as they were
+    front = [x for x in q if front_line(x[1])]
+    if front:
+        last = max((c.get("posted_at", 0) for c in state["clips"].values()
+                    if c["status"] == POSTED and front_line(c)), default=0)
+        if time.time() - last > 7 * 3600:
+            return [front[0]]
+        q = [x for x in q if x not in front] or q
     # the teacher's own videos are few: at least 2 a week (spread out, never two days running unless there are
     # many waiting); class clips fill all the other posting times
-    # students' phone videos wait in the normal line like class clips
+    # students' phone videos wait in the normal line like class clips (except front_line above)
     own = [x for x in q if own_video(x[1])]
     cls = [x for x in q if not own_video(x[1])]
     if own and cls:
@@ -770,7 +819,21 @@ def extras_due(state):
             if c["status"] == POSTED and c.get("extra_retry_at") and time.time() >= c["extra_retry_at"]]
 
 
+_PUBLISHING = [False]
+
+
 def publish_approved(drive, state, retry=None):
+    """Never two at once: the minute hook during a long ffmpeg step could otherwise post the same clip again."""
+    if _PUBLISHING[0]:
+        return
+    _PUBLISHING[0] = True
+    try:
+        _publish_approved(drive, state, retry)
+    finally:
+        _PUBLISHING[0] = False
+
+
+def _publish_approved(drive, state, retry=None):
     import publish as pub
     pub.FB_STATE = state
     apply_fixes(state)
@@ -793,6 +856,7 @@ def publish_approved(drive, state, retry=None):
                 proofread(s)
             except Exception as e:
                 log(f"proofread failed: {e}")
+        clean_letters(s)
         fix_brand_seg(s)
         own = s.get("own_tags_only", bool(c.get("imported")))  # finished outside videos: only their own tags
         base_t, base_h = ([], []) if own else (CFG["base_tags"], CFG["base_hashtags"])
@@ -828,11 +892,12 @@ def publish_approved(drive, state, retry=None):
         tags_rev = list(reversed(hashtags.split()))
         desc_alt = f"{s.get('caption_alt_bn') or s['description_bn']}\n\n{footer}\n\n{' '.join(tags_rev)}"
         title_alt = s.get("title_alt_bn") or s["seo_title"]
-        delay = int(CFG.get("facebook_second_page_delay_min", 90)) * 60
+        # "post now" means everywhere now, the second page too
+        delay = 0 if c.get("now") else int(CFG.get("facebook_second_page_delay_min", 90)) * 60
         targets = [("YouTube", CFG["upload_to_youtube"], pub.youtube, s["seo_title"], desc)]
         for n, pid in enumerate(pub.page_ids()):
             # the second page gets different wording and goes out later, so the two pages do not look copied
-            later = int(time.time()) + delay * n if n else 0
+            later = int(time.time()) + delay * n if n and delay else 0
             targets.append((f"Facebook{'' if n == 0 else ' ' + str(n + 1)}", CFG["upload_to_facebook"],
                             functools.partial(pub.facebook, page=pid, publish_at=later),
                             title_alt if n else s["seo_title"], desc_alt if n else desc))
@@ -881,7 +946,7 @@ def publish_approved(drive, state, retry=None):
         if thumb:
             thumb.unlink(missing_ok=True)
         later_note = f" (⏰ {delay // 60} মিনিট পরে নিজে প্রকাশ হবে)".translate(BN_DIGITS)
-        done = "\n".join(f"{k}: {v}{later_note if k.startswith('Facebook ') else ''}" for k, v in links.items())
+        done = "\n".join(f"{k}: {v}{later_note if delay and k.startswith('Facebook ') else ''}" for k, v in links.items())
         soft = [x for x in errors if x.startswith(("Instagram", "TikTok"))]
         if soft and len(soft) == len(errors):  # extra platforms failed: the video is still posted, tell once
             log("extra platforms failed: " + " | ".join(soft))
@@ -1256,6 +1321,9 @@ def read_telegram(drive, state):
                 if c.get("priority"):
                     pos = 1
                     when = bn_time(next_slots(state, 1)[-1])
+                elif front_line(c):  # about two a day
+                    pos = sum(1 for _, x in queue(state) if front_line(x))
+                    when = bn_time(next_slots(state, 2 * pos - 1)[-1])
                 elif own_video(c):  # own videos skip the line: about one a day
                     pos = sum(1 for _, x in queue(state) if own_video(x))
                     when = bn_time(next_slots(state, min(pos, 1) + (pos - 1) * len(post_times()))[-1])
@@ -1264,7 +1332,9 @@ def read_telegram(drive, state):
                     when = bn_time(next_slots(state, pos)[-1])
                 tg.answer(cb["id"], f"লাইনে রাখা হলো, পোস্ট হবে {when}")
                 tg.edit_caption(c["msg_id"], caption(c, f"✅ Approve হয়েছে · লাইনে {pos} নম্বর · "
-                                                        f"পোস্ট হবে আনুমানিক {when}".translate(BN_DIGITS)))
+                                                        f"পোস্ট হবে আনুমানিক {when}".translate(BN_DIGITS)),
+                                tg.queued_buttons(cid))
+                c["front_told"] = True
             elif action == "cx":
                 c["status"] = CANCELLED
                 tg.answer(cb["id"], "বাদ দেওয়া হলো")
@@ -1295,6 +1365,12 @@ def read_telegram(drive, state):
                                     + ("\n\n🗓 পোস্টের লাইন:\n" + "\n".join(lines) if lines else ""))
                 continue
             reply_to = (msg.get("reply_to_message") or {}).get("message_id")
+            if reply_to and NOW_RE.match(text):  # older approved videos have no button: a reply works the same
+                hit = [(i, x) for i, x in state["clips"].items() if x.get("msg_id") == reply_to]
+                if hit and hit[0][1]["status"] == APPROVED:
+                    hit[0][1]["now"] = True
+                    tg.send_message("🚀 এখনই পোস্ট হচ্ছে (কয়েক মিনিট লাগবে)", reply_to=msg["message_id"])
+                    continue
             reqs = state.setdefault("requests", {})
             req = reqs.get(str(reply_to)) if reply_to else None
             if not req and not any(c["status"] == AWAIT_EDIT for c in state["clips"].values()):
@@ -1652,7 +1728,8 @@ def main():
                     or bool(edit_copy_backlog(state))
                     or bool(unsent(state))
                     or bool(ready_waiting(drive))
-                    or any(c["seg"].get("post_now") for _, c in queue(state))
+                    or any(c.get("now") or c["seg"].get("post_now") for _, c in queue(state))
+                    or any(front_line(c) and not c.get("front_told") for _, c in queue(state))
                     or (due_slot(state) and queue(state))
                     or bool(extras_due(state)))
         talk_edit = any(c["status"] == EDIT_REQ and c["seg"].get("talking") for c in state["clips"].values())
@@ -1684,7 +1761,7 @@ def main():
     def post_if_due(last=[0.0], busy=[False]):
         """Called every minute during long renders and Gemini waits: a posting time that comes in the middle
         of a long job is kept (2026-12-19: the 12:00 video went out at 15:44 behind a long edit)."""
-        if busy[0] or time.time() - last[0] < 240:
+        if busy[0] or time.time() - last[0] < 110:
             return
         last[0] = time.time()
         busy[0] = True
@@ -1709,6 +1786,7 @@ def main():
         log("Waiting for the teacher to press Start in the Telegram bot.")
         return
     offer_more_buttons(state)
+    tell_front_line(state)
     save(drive, state)
     import_ready(drive, state)  # first: a corrected version must cancel the old one before any posting
     publish_approved(drive, state)

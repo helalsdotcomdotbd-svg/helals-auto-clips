@@ -51,7 +51,17 @@ def buttons(cid):
         {"text": "✅ Approve", "callback_data": f"ap:{cid}"},
         {"text": "❌ Cancel", "callback_data": f"cx:{cid}"},
         {"text": "✏️ Re-edit", "callback_data": f"re:{cid}"},
-    ]]}
+    ], now_row(cid)]}
+
+
+def now_row(cid):
+    """Approve = the posting line; this one = posted everywhere within minutes (the teacher, 2026-12-23)."""
+    return [{"text": "🚀 এখনই পোস্ট করো", "callback_data": f"nw:{cid}"}]
+
+
+def queued_buttons(cid):
+    """Under an approved clip that waits in the line: it can still be sent out at once."""
+    return {"inline_keyboard": [now_row(cid)]}
 
 
 def more_button(source_id):

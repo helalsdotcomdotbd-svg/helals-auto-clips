@@ -10,7 +10,44 @@ OUT = Path("talk_test_out")
 OUT.mkdir(exist_ok=True)
 
 
+def caption_check(limit=2):
+    """Student videos already made: hear them again with the present method and count how many subtitles were
+    different (numbers only: logs are public, so never what a student says). Started when .talk_test_trigger
+    begins with "captions"."""
+    import run, talking, talk_ai
+    import talk_render as tr
+    from drive import Drive
+    drive = Drive()
+    run.use_drive_gemini_key(drive)
+    _, state = drive.read_state()
+    clips = [c for _, c in sorted(state["clips"].items()) if c["seg"].get("student_video") and c.get("talk_prep_id")
+             and (c["seg"].get("talk") or {}).get("words")]
+    log(f"{len(clips)} student videos: " + ", ".join(c["status"] for c in clips))
+    for n, c in enumerate(clips[:limit], 1):
+        t = c["seg"]["talk"]
+        prep = drive.download(c["talk_prep_id"], WORK / "cap_prep.mp4")
+        voice = talking._voice_from_prep(prep, WORK / "cap_voice.wav")
+        chunks = t["chunks"]
+        paths = tr.chunk_audio(voice, chunks, WORK / "cap_chunks")
+        full = tr.chunk_audio(voice, [[0.0, chunks[-1][1]]], WORK / "cap_full")[0]
+        words = talk_ai.hear_student(chunks, paths, full, {})
+        plan = talk_ai.exact_captions(json.loads(json.dumps(t["plan"])), words)
+        drop = set(plan.get("drop", []))
+        new = {x["i"]: talk_ai._plain(x["text"]) for x in plan["captions"] if x["i"] not in drop}
+        old = {x["i"]: talk_ai._plain(x["text"]) for x in t["plan"]["captions"] if x["i"] not in drop}
+        heard = {int(i): talk_ai._plain(w["text"]) for i, w in t["words"].items()}
+        both = sorted(set(new) | set(old))
+        log(f"video {n}: {len(chunks)} pieces, {len(both)} subtitles; old subtitle not as heard now: "
+            f"{sum(new.get(i) != old.get(i) for i in both)}; old listening different: "
+            f"{sum(new.get(i) != heard.get(i) for i in both)}; rewritten by the plan step: "
+            f"{sum(old.get(i, []) != heard.get(i, []) for i in both)}; words of the neighbour piece: "
+            f"{sum(bool(old.get(i)) and old.get(i) != new.get(i) and old.get(i) in (new.get(i - 1), new.get(i + 1)) for i in both)}")
+
+
 def main():
+    trigger = Path(__file__).resolve().parent.parent / ".talk_test_trigger"
+    if trigger.exists() and trigger.read_text().startswith("captions"):
+        return caption_check()
     import run, talking, talk_ai, analyze, insights
     import talk_render as tr
     from drive import Drive

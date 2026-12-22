@@ -29,13 +29,6 @@ def inbox(drive):
     return out
 
 
-def buttons(cid, urgent=False):
-    m = tg.buttons(cid)
-    if urgent:
-        m["inline_keyboard"].append([{"text": "🚀 এখনই পোস্ট করো", "callback_data": f"nw:{cid}"}])
-    return m
-
-
 def _voice_from_prep(prep: Path, out: Path):
     subprocess.run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", str(prep), "-vn", "-ac", "1",
                     "-ar", "48000", str(out)], check=True)
@@ -159,7 +152,7 @@ def send(drive, state, cid, c, prep, voice, note="", do_review=True):
     dur, w, h = run.probe(prev)
     head = ("🚨 <b>জরুরি ভিডিও</b>\n" if c.get("urgent") else
             "🎓 <b>শিক্ষার্থীর পাঠানো ভিডিও</b>\n" if c["seg"].get("student_video") else "🎙 <b>আপনার নিজের ভিডিও</b>\n")
-    c["msg_id"] = tg.send_video(prev, head + run.caption(c, note), buttons(cid, c.get("urgent")),
+    c["msg_id"] = tg.send_video(prev, head + run.caption(c, note), tg.buttons(cid),
                                 width=w, height=h, duration=int(dur))
     c["status"] = run.PENDING
     s = c["seg"]
@@ -210,7 +203,9 @@ def make_new(drive, state, save, alert):
             prep_id = drive.upload(prep, "drive_edit_copies", "video/mp4")
             started[v["id"]] = {"prep_id": prep_id, "at": time.time(), "scene": sc}
             save(drive, state)
-        chunks = tr.speech_chunks(voice)
+        info = started.setdefault(v["id"], {})
+        # the pieces and what was heard so far are kept, so a busy Gemini never costs the same listening twice
+        chunks = info.get("chunks") or tr.speech_chunks(voice)
         if not chunks:
             tg.send_message(f"ℹ️ <b>{html.escape(v['name'])}</b> ভিডিওতে কোনো কথা শোনা যায়নি, তাই এডিট করা হলো না।")
             drive.move(v["id"], "drive_processed")
@@ -218,8 +213,16 @@ def make_new(drive, state, save, alert):
             return True
         paths = tr.chunk_audio(voice, chunks, WORK / "talk_chunks")
         try:
-            words = talk_ai.transcribe(chunks, paths, student)
+            if student:
+                info["chunks"] = chunks
+                full = tr.chunk_audio(voice, [[0.0, chunks[-1][1]]], WORK / "talk_full")[0]
+                paths.append(full)
+                words = talk_ai.hear_student(chunks, paths[:-1], full, info.setdefault("heard", {}))
+            else:
+                words = talk_ai.transcribe(chunks, paths)
             plan = talk_ai.make_plan(chunks, words, analyze.LEARNED + talk_lessons(state), student)
+            if student:
+                plan = talk_ai.exact_captions(plan, words)
             plan = talk_ai.proofread_plan(plan, student)
             if student:
                 plan["student_video"] = True
@@ -234,6 +237,7 @@ def make_new(drive, state, save, alert):
             else:
                 log("Gemini busy or out of free quota: the video waits 2 hours (nothing to tell the teacher)")
             log(f"talking video waits: {e}")
+            save(drive, state)
             return False
         finally:
             for p in paths:
