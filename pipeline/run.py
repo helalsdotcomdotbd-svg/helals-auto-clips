@@ -234,8 +234,11 @@ def requeue(drive, state):
     done.extend(names)
 
 
+HEAR_TRIES = 4  # a class is judged only when all of it was heard; after this many tries, with what was heard
+
+
 def make_new(drive, state):
-    from analyze import find_segments
+    from analyze import PartsMissing, class_pieces, find_segments
     requeue(drive, state)
     videos = drive.list("drive_inbox", video_only=True)
     if not videos:
@@ -255,8 +258,17 @@ def make_new(drive, state):
     log(f"Processing {v['name']} ({int(v.get('size', 0)) // (1024 * 1024)} MB)")
     src = drive.download(v["id"], WORK / ("source" + Path(v["name"]).suffix))
     dur, _, _ = probe(src)
+    memo = state.setdefault("heard", {}).setdefault(v["id"], {"tries": 0, "pieces": {}})
+    last_try = memo["tries"] >= HEAR_TRIES - 1
     try:
-        segments = find_segments(src, dur)
+        segments = find_segments(src, dur, heard=memo["pieces"], accept_missing=last_try)
+    except PartsMissing as e:
+        # 2026-12-22: 4 of 5 parts were never heard and the class was still called "nothing good"
+        src.unlink(missing_ok=True)
+        memo["tries"] += 1
+        state["gemini_wait_until"] = time.time() + 3600
+        log(f"{e}; the missing parts will be tried again in 1 hour")
+        return
     except RuntimeError as e:
         src.unlink(missing_ok=True)
         state["gemini_wait_until"] = time.time() + 3 * 3600  # try this class again in 3 hours
@@ -264,8 +276,12 @@ def make_new(drive, state):
         alert("gemini", f"আজ Gemini-র ফ্রি সীমা শেষ হয়ে গেছে, তাই <b>{html.escape(v['name'])}</b> ক্লাসটা "
                         f"এখন এডিট করা গেল না। ৩ ঘণ্টা পর নিজে থেকেই আবার চেষ্টা হবে, আপনাকে কিছু করতে হবে না।", 20)
         return
+    state["heard"].pop(v["id"], None)
     drive.move(v["id"], "drive_processed")
-    if not segments:
+    if not segments and len(memo["pieces"]) < len(class_pieces(dur)):
+        tg.send_message(f"⚠️ Gemini ব্যস্ত থাকায় <b>{html.escape(v['name'])}</b> ক্লাসের সবটা শোনা যায়নি। "
+                        "যতটুকু শোনা গেছে, তাতে ভালো অংশ পাওয়া যায়নি। Claude-কে জানান।")
+    elif not segments:
         tg.send_message(f"ℹ️ <b>{html.escape(v['name'])}</b> ক্লাসে ভালো কোনো অংশ পাওয়া যায়নি।")
     else:
         tg.send_message(f"🎓 <b>{html.escape(v['name'])}</b> থেকে {len(segments)}টি ভিডিও বানানো হয়েছে। "

@@ -174,6 +174,7 @@ STRICT HONESTY: everything 100% true to what is said in that part. Respectful рж
 """
 
 
+PIECE, OVERLAP = 20 * 60, 60  # seconds
 DEAD = set()  # Gemini models that no longer exist
 # Lessons from our own YouTube/Facebook numbers (set by run.py from insights.py; empty = none yet)
 LEARNED = ""
@@ -217,7 +218,19 @@ def join_stretches(found):
     return joined + others
 
 
-def find_segments(video: Path, duration: float, request: str = ""):
+def class_pieces(duration):
+    """Start times: long classes are heard in ~20 minute pieces, so the whole class gets equal attention."""
+    return [0.0] if duration <= 25 * 60 else [float(x) for x in range(0, int(duration - OVERLAP), PIECE - OVERLAP)]
+
+
+class PartsMissing(RuntimeError):
+    """Gemini was too busy to hear some pieces of the class; the pieces it did hear are kept for the next try."""
+
+
+def find_segments(video: Path, duration: float, request: str = "", heard: dict = None, accept_missing: bool = True):
+    """heard: pieces already heard on an earlier try (piece number -> its parts); new pieces are added to it, so
+    a retry only listens to what is missing. accept_missing=False: raise PartsMissing instead of judging a class
+    that was only partly heard."""
     from google import genai
     from google.genai import types
 
@@ -228,12 +241,15 @@ def find_segments(video: Path, duration: float, request: str = ""):
     limits = dict(short_min=smin, short_max=smax,
                   long_min=CFG["long_min_seconds"], long_max=CFG["long_max_seconds"])
     model = os.environ.get("GEMINI_MODEL") or CFG["gemini_model"]
-    # Long classes are heard in ~20 minute pieces, so the whole class gets equal attention.
-    piece, overlap = 20 * 60, 60
-    starts = [0.0] if duration <= 25 * 60 else [float(x) for x in range(0, int(duration - overlap), piece - overlap)]
+    starts = class_pieces(duration)
     found, failed = [], 0
+    heard = {} if heard is None else heard
     for n, off in enumerate(starts, 1):
-        length = duration if len(starts) == 1 else min(piece, duration - off)
+        if str(n) in heard:
+            found += [dict(seg) for seg in heard[str(n)]]
+            log(f"Part {n}/{len(starts)} was already heard on an earlier try")
+            continue
+        length = duration if len(starts) == 1 else min(PIECE, duration - off)
         chunk = audio.with_name(f"piece_{n}.mp3")
         subprocess.run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-ss", str(off), "-t", str(length),
                         "-i", str(audio), "-c", "copy", str(chunk)], check=True)
@@ -259,7 +275,7 @@ def find_segments(video: Path, duration: float, request: str = ""):
             usable = [x for x in models if x not in DEAD and x not in out_of_quota]
             if not usable:
                 break
-            m = usable[0]
+            m = usable[attempt // 2 % len(usable)]  # busy twice: let the next free model listen
             try:
                 resp = client.models.generate_content(
                     model=m, contents=[f, prompt],
@@ -292,16 +308,20 @@ def find_segments(video: Path, duration: float, request: str = ""):
             failed += 1
             log(f"  part {n} skipped: Gemini did not answer")
             continue
-        for seg in json.loads(resp.text).get("segments", []):
+        segs = json.loads(resp.text).get("segments", [])
+        for seg in segs:
             seg["_st"] = to_seconds(seg["start"]) + off
             seg["_en"] = min(to_seconds(seg["end"]) + off, off + length)
-            found.append(seg)
+        heard[str(n)] = [dict(seg) for seg in segs]
+        found += segs
         if n < len(starts):
             _wait(30)  # free tier: stay under the tokens-per-minute limit
-    if failed == len(starts):
+    if failed == len(starts) and accept_missing:
         raise RuntimeError("Gemini did not answer (busy or daily free limit reached)")
     if failed:
         log(f"  {failed} of {len(starts)} parts could not be heard this time")
+        if not accept_missing:
+            raise PartsMissing(f"{failed} of {len(starts)} parts not heard yet")
 
     found = join_stretches(found)
     out = []
