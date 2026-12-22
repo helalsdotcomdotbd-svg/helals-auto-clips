@@ -124,4 +124,12 @@ def fix_brand_seg(seg):
     return seg
 
 
+def foreign_letters(x):
+    """Letters that are not Bangla, English or Arabic (Quran words) in a text or a list of texts."""
+    if isinstance(x, (list, tuple)):
+        return any(foreign_letters(i) for i in x)
+    return any(ch.isalpha() and ord(ch) > 0x24F and not 0x980 <= ord(ch) <= 0x9FF and not 0x600 <= ord(ch) <= 0x6FF
+               and ord(ch) < 0x1F000 for ch in x or "")
+
+
 _OTHER_SCRIPT = _re.compile(r"[^\u0000-\u024F\u0980-\u09FF\u2000-\u206F\u200c\u200d\s]")
