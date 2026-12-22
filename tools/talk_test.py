@@ -37,6 +37,22 @@ def caption_check(limit=2):
         old = {x["i"]: talk_ai._plain(x["text"]) for x in t["plan"]["captions"] if x["i"] not in drop}
         heard = {int(i): talk_ai._plain(w["text"]) for i, w in t["words"].items()}
         both = sorted(set(new) | set(old))
+        from difflib import SequenceMatcher as SM
+        like = lambda x, y: SM(None, " ".join(x), " ".join(y)).ratio()
+        off = {d: sum(like(old.get(i, []), new.get(i + d, [])) > 0.8 for i in both) for d in range(-4, 5)}
+        joined = lambda m: [w for i in both for w in m.get(i, [])]
+        log(f"video {n}: whole text old/new alike {like(joined(old), joined(new)):.2f}; pieces alike by shift {off}")
+        # the referee: a few differing pieces, each heard completely alone, no other piece in the request
+        pick = [i for i in both if new.get(i) != old.get(i)]
+        pick = pick[::max(1, len(pick) // 8)][:8]
+        score = []
+        for i in pick:
+            from google.genai import types
+            r = talk_ai._generate([talk_ai.STUDENT_TRANSCRIBE, f"Piece {i}:", types.Part.from_bytes(
+                data=paths[i].read_bytes(), mime_type="audio/mp3")], talk_ai.Transcript, 0.1, "gemini-flash-lite-latest")
+            alone = talk_ai._plain(" ".join(x["text"] for x in r["pieces"]))
+            score.append((round(like(old.get(i, []), alone), 2), round(like(new.get(i, []), alone), 2)))
+        log(f"video {n}: heard alone, likeness of (old, new): {score}")
         log(f"video {n}: {len(chunks)} pieces, {len(both)} subtitles; old subtitle not as heard now: "
             f"{sum(new.get(i) != old.get(i) for i in both)}; old listening different: "
             f"{sum(new.get(i) != heard.get(i) for i in both)}; rewritten by the plan step: "

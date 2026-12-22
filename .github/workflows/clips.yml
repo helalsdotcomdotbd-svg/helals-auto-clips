@@ -46,11 +46,19 @@ jobs:
         run: python run.py --check
       - name: Install FFmpeg
         if: steps.check.outputs.work == 'true'
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+        timeout-minutes: 12
+        run: |  # 2026-12-23: a hanging package server kept every button press waiting; give up and try again
+          for i in 1 2 3; do
+            sudo timeout -k 10 60 apt-get update -qq || true
+            sudo timeout -k 10 150 apt-get install -y -qq ffmpeg && break
+            echo "FFmpeg install try $i failed"; sudo dpkg --configure -a || true; sleep 5
+          done
+          ffmpeg -version | head -1
       - name: Tools for the teacher's own videos (AI noise removal, background blur)
         if: steps.check.outputs.talk == 'true'
+        timeout-minutes: 15
         run: |
-          sudo apt-get install -y -qq libegl1 libgles2 fonts-noto-core >/dev/null || true
+          sudo timeout -k 10 150 apt-get install -y -qq libegl1 libgles2 fonts-noto-core >/dev/null || true
           pip install -q -r requirements-talk.txt
       - name: Cache the AI noise model
         if: steps.check.outputs.talk == 'true'
