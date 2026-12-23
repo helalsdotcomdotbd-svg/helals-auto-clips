@@ -1,6 +1,6 @@
 """Gemini for the teacher's own talking videos: exact Bangla transcript per speech piece, then an editor's plan
 (what to cut, the hook, captions with gold key words, pop-up cards, texts for posting)."""
-import json, os, re
+import json, os, re, time
 from pathlib import Path
 from typing import List, Optional
 
@@ -207,9 +207,9 @@ def _client():
     return genai.Client(api_key=os.environ["GEMINI_API_KEY"], http_options=types.HttpOptions(api_version="v1beta", timeout=600000))
 
 
-def _generate(contents, schema, temperature=0.2, first=None):
+def _generate(contents, schema, temperature=0.2, first=None, only=None):
     """Ask Gemini; on "busy" wait and retry, on a model's free limit try the next model, then the next key.
-    first: the model to ask first (the others stay as reserve)."""
+    first: the model to ask first (the others stay as reserve). only: no other model may answer."""
     from google.genai import types
     import analyze
     keys = [os.environ["GEMINI_API_KEY"]] + [k for k in os.environ.get("GEMINI_ALL_KEYS", "").split(",")
@@ -218,6 +218,8 @@ def _generate(contents, schema, temperature=0.2, first=None):
               if m not in analyze.DEAD]
     if first in models:
         models = [first] + [m for m in models if m != first]
+    if only:
+        models = [m for m in models if m == only]
     odd = 0  # answers with letters of another script (the light model once wrote Tamil inside a Bangla word)
     for key in keys:
         os.environ["GEMINI_API_KEY"] = key
@@ -303,7 +305,7 @@ def _plain(text):
     return re.findall(r"[a-z0-9']+|[\u0980-\u09FF]+", text.lower())
 
 
-def _listen(prompt, chunks, paths, full, ids, note=None, first=None):
+def _listen(prompt, chunks, paths, full, ids, note=None, **ask):
     """One request: the full recording + the pieces in ids -> {i: {"text", "kind"}}."""
     from google.genai import types
 
@@ -313,12 +315,12 @@ def _listen(prompt, chunks, paths, full, ids, note=None, first=None):
     for i in ids:
         s, e = chunks[i]
         contents += [f"Piece {i} ({e - s:.1f} s){note(i) if note else ''}:", audio(paths[i])]
-    r = _generate(contents, Transcript, 0.1, first)
+    r = _generate(contents, Transcript, 0.1, **ask)
     return {p["i"]: {"text": p["text"].strip(), "kind": p.get("kind", "speech")}
             for p in r.get("pieces", []) if p["i"] in ids}
 
 
-def _listen_all(name, prompt, chunks, paths, full, ids, memo, note=None, first=None):
+def _listen_all(name, prompt, chunks, paths, full, ids, memo, note=None, **ask):
     """All pieces in small groups; what was heard stays in memo (saved), missing pieces are asked once more."""
     got = memo.setdefault(name, {})
     for _ in range(2):
@@ -326,11 +328,15 @@ def _listen_all(name, prompt, chunks, paths, full, ids, memo, note=None, first=N
         for b in range(0, len(left), STUDENT_BATCH):
             part = left[b:b + STUDENT_BATCH]
             log(f"  Gemini listening ({name}) to {len(part)} pieces from {part[0]}")
-            got.update({str(i): w for i, w in _listen(prompt, chunks, paths, full, part, note, first).items()})
+            got.update({str(i): w for i, w in _listen(prompt, chunks, paths, full, part, note, **ask).items()})
     left = [i for i in ids if str(i) not in got]
     if left:
         raise RuntimeError(f"Gemini left out {len(left)} pieces")
     return {i: got[str(i)] for i in ids}
+
+
+class NeedMainModel(RuntimeError):
+    """Hard to understand speech: only the main model may decide, and it is busy or out of free quota now."""
 
 
 def _too_fast(words, seconds):
@@ -348,8 +354,20 @@ def hear_student(chunks, paths, full, memo):
            or _too_fast(_plain(a[i]["text"]), chunks[i][1] - chunks[i][0])]
     log(f"  the two listenings differ in {len(odd)} of {len(ids)} pieces")
     if odd:
-        a.update(_listen_all("third", JUDGE, chunks, paths, full, odd, memo,
-                             lambda i: f' version A: "{a[i]["text"]}" version B: "{b[i]["text"]}"'))
+        both = lambda i: f' version A: "{a[i]["text"]}" version B: "{b[i]["text"]}"'
+        # 2026-12-23, checked on two real videos: a clear speaker was right this way, but where the two listenings
+        # differed in 19 of 30 pieces the light model stayed unsure. Such a video waits for the main model (its free
+        # quota comes back every day); after 36 hours it is made anyway, with a note for the teacher.
+        hard = len(odd) > len(ids) / 3
+        waited = time.time() - memo.setdefault("since", time.time()) if hard else 0
+        if hard and waited < 36 * 3600:
+            try:
+                a.update(_listen_all("third", JUDGE, chunks, paths, full, odd, memo, both, only=models[0]))
+            except RuntimeError as e:
+                raise NeedMainModel(str(e))
+        else:
+            memo["unsure"] = hard
+            a.update(_listen_all("third", JUDGE, chunks, paths, full, odd, memo, both))
     return a
 
 

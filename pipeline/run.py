@@ -728,8 +728,9 @@ def queue(state):
 
 def front_line(c):
     """Students' phone videos the teacher wants out in 2-3 days instead of at the end of the line (2026-12-23):
-    config student_front_until = the last making date this counts for."""
-    return bool(c["seg"].get("student_video")) and c.get("created", "9") <= CFG.get("student_front_until", "")
+    config student_front_until = the last making date this counts for; one made again (talk_redo) keeps its place."""
+    return bool(c["seg"].get("student_video")) and (c.get("created", "9") <= CFG.get("student_front_until", "")
+                                                    or c.get("source_name") in CFG.get("talk_redo", []))
 
 
 def pick_for_slot(state, slot):
@@ -1707,7 +1708,7 @@ def main():
         pending_updates = [u for u in tg.get_updates(state["tg_offset"]) if not u.get("kick")]
         log(f"Telegram updates waiting: {len(pending_updates)}")
         import talking
-        waiting_talk = talking.inbox(drive) if tg.CHAT_ID else []
+        waiting_talk = talking.inbox(drive, state) if tg.CHAT_ID else []
         wait_until = state.get("gemini_wait_until", 0)
         talk_waiting = any((urgent and time.time() >= wait_until - 100 * 60) or time.time() >= wait_until
                            for _, urgent in waiting_talk)

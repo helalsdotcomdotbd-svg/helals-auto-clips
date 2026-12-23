@@ -16,7 +16,7 @@ import telegram as tg
 BN_DIGITS = str.maketrans("0123456789", "০১২৩৪৫৬৭৮৯")
 
 
-def inbox(drive):
+def inbox(drive, state=None):
     """[(file, urgent)] waiting videos: urgent ones first, then the teacher's own, then students' (file["student"])."""
     out = []
     for key, urgent in (("drive_urgent", True), ("drive_talk_inbox", False), ("drive_student_inbox", False)):
@@ -26,7 +26,9 @@ def inbox(drive):
             out += [({**f, "student": key == "drive_student_inbox"}, urgent) for f in drive.list(key, video_only=True)]
         except Exception as e:
             log(f"talk inbox {key}: {e}")
-    return out
+    # a student's video that waits for the main Gemini model must not hold up the others
+    later = {k: v.get("later", 0) for k, v in ((state or {}).get("talk_started") or {}).items()}
+    return [x for x in out if later.get(x[0]["id"], 0) <= time.time()]
 
 
 def _voice_from_prep(prep: Path, out: Path):
@@ -173,7 +175,7 @@ def make_new(drive, state, save, alert):
     """One waiting video (urgent first) -> its clips, sent for approval."""
     import talk_render as tr
     import talk_ai, analyze
-    waiting = inbox(drive)
+    waiting = inbox(drive, state)
     if not waiting:
         return False
     if time.time() < state.get("gemini_wait_until", 0) and not waiting[0][1]:
@@ -229,6 +231,11 @@ def make_new(drive, state, save, alert):
                 plan["lower_name_bn"] = (plan.get("student_name_bn") or "").strip() or \
                     CFG.get("student_name_default_bn", "আমাদের শিক্ষার্থী")
                 plan["lower_role_en"] = CFG.get("student_role_en", "Student, HELAL'S English Centre")
+        except talk_ai.NeedMainModel as e:
+            info["later"] = time.time() + 2 * 3600
+            log(f"student video waits 2 hours for the main Gemini model: {e}")
+            save(drive, state)
+            return True  # go on with the next video
         except RuntimeError as e:
             state["gemini_wait_until"] = time.time() + (20 * 60 if urgent else 2 * 3600)
             if urgent:
@@ -261,7 +268,9 @@ def make_new(drive, state, save, alert):
                  "talking": True, "urgent": urgent, "talk_prep_id": prep_id, "student": student}
             try:
                 note = "✂️ হাইলাইট Short (পুরো ভিডিও থেকে সেরা অংশ)" if part else ""
-                if student and int(plan.get("quality_score") or 0) < 5:
+                if student and (info.get("heard") or {}).get("unsure"):
+                    note = "⚠️ কথা স্পষ্ট শোনা যায়নি। Approve করার আগে সাবটাইটেল কথার সাথে মিলিয়ে দেখুন।"
+                elif student and int(plan.get("quality_score") or 0) < 5:
                     note = "⚠️ ইংলিশ খুব পরিষ্কার নয় মনে হচ্ছে। ভালো লাগলে তবেই Approve করুন।"
                 send(drive, state, cid, c, prep, voice, note, do_review=True)
             except Exception as e:
