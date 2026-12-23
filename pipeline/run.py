@@ -681,7 +681,7 @@ def bn_time(t):
     h = t.hour % 12 or 12
     part = "দুপুর" if 12 <= t.hour < 15 else "বিকেল" if 15 <= t.hour < 18 else "সন্ধ্যা" if 18 <= t.hour < 20 \
         else "রাত" if t.hour >= 20 or t.hour < 5 else "সকাল"
-    return f"{day} {part} {h}টা{'' if t.minute == 0 else ':' + str(t.minute).zfill(2)}".translate(BN_DIGITS)
+    return f"{day} {part} {h}{'টা' if t.minute == 0 else ':' + str(t.minute).zfill(2)}".translate(BN_DIGITS)
 
 
 NOW_RE = re.compile(r"^\s*(এখনই|এখনি|এক্ষুনি)(\s+পোস্ট(\s+(করো|করুন|কর|দাও|দিন))?)?\s*[।.!]*\s*$")
@@ -710,10 +710,10 @@ def clean_letters(seg):
 def tell_front_line(state):
     """Student videos approved before they were moved forward: show the new posting time and the "now" button."""
     front = [(cid, c) for cid, c in queue(state) if front_line(c)]
-    for n, (cid, c) in enumerate(front):
+    for cid, c in front:
         if c.get("front_told") or c.get("now") or not c.get("msg_id"):
             continue
-        when = bn_time(next_slots(state, 2 * n + 1)[-1])
+        when = bn_time(planned(state, cid)[1])
         tg.edit_caption(c["msg_id"], caption(c, f"✅ Approve হয়েছে · লাইনের সামনে আনা হয়েছে · পোস্ট হবে আনুমানিক {when}"
                                              .translate(BN_DIGITS)), tg.queued_buttons(cid))
         c["front_told"] = True
@@ -741,50 +741,92 @@ def front_line(c):
                                                     or c.get("source_name") in CFG.get("talk_redo", []))
 
 
-def pick_for_slot(state, slot):
-    q = queue(state)
-    if not q:
-        return []
+def slot_role(slot):
+    """What the teacher wants at this posting time (config slot_kinds, in the order of the day's times): "class",
+    "praise" or "own". None when the plan does not fit the number of times."""
+    kinds = CFG.get("slot_kinds") or []
+    day = _slots(slot)
+    return kinds[day.index(slot)] if len(kinds) == len(day) and slot in day else None
+
+
+def _line_memory(state):
+    """What choosing the next video depends on besides the line itself."""
+    posted = [c for c in state["clips"].values() if c["status"] == POSTED]
+    return {"front": max((c.get("posted_at", 0) for c in posted if front_line(c)), default=0),
+            "own": max((c.get("posted_at", 0) for c in posted if own_video(c)), default=0),
+            "turns": dict(state.get("fresh_turns", {}))}
+
+
+def _choose(q, slot, now, mem, rank):
+    """The video for one posting time, out of the line q. mem is updated (see _line_memory)."""
     pri = [x for x in q if x[1].get("priority")]
     if pri:  # a video the teacher asked to post first (e.g. a time-sensitive announcement)
-        return [pri[0]]
-    # every second posting time (about 2 a day) takes one of these student videos, the others stay as they were
+        return pri[0]
+    # every second posting time takes one of these student videos, the others stay as they were
     front = [x for x in q if front_line(x[1])]
     if front:
-        last = max((c.get("posted_at", 0) for c in state["clips"].values()
-                    if c["status"] == POSTED and front_line(c)), default=0)
-        if time.time() - last > 7 * 3600:
-            return [front[0]]
+        if now - mem["front"] > 7 * 3600:
+            mem["front"] = now
+            return front[0]
         q = [x for x in q if x not in front] or q
-    # the teacher's own videos are few: at least 2 a week (spread out, never two days running unless there are
-    # many waiting); class clips fill all the other posting times
     # students' phone videos wait in the normal line like class clips (except front_line above)
+    role = slot_role(slot)
     own = [x for x in q if own_video(x[1])]
     cls = [x for x in q if not own_video(x[1])]
-    if own and cls:
-        posted_own = [c.get("posted_at", 0) for c in state["clips"].values()
-                      if c["status"] == POSTED and own_video(c)]
-        last = max(posted_own, default=0)
-        gap_h = (time.time() - last) / 3600
-        # the teacher's rule (2026-12-07): his own fresh videos must not wait in the line; one goes at the next
-        # posting time (at most one a day), class clips fill all the other times
-        own_turn = gap_h > 20
-        q = own if own_turn else cls
+    if own:
+        # the teacher's rule (2026-12-07): his own fresh videos must not wait in the line, at most one a day.
+        # Since 2026-12-24 they have their own time; another time takes one only when more than a day passed
+        # without any (26 h, not 24: so they come back to their own time instead of staying at the other one)
+        gap_h = (now - mem["own"]) / 3600
+        if not cls or gap_h > (20 if role in ("own", None) else 26):
+            mem["own"] = now
+            q = own
+        else:
+            q = cls
+    if q is not own and role:  # praise at its own time, class clips at the others; the other kind only fills a gap
+        q = [x for x in q if bool(x[1]["seg"].get("is_testimonial")) == (role == "praise")] or q
     want = "short" if slot.hour < 20 else "long"
     pref = [x for x in q if x[1]["seg"]["kind"] == want] or q
     # the daily analytics lesson ranks the waiting clips: the one most likely to do well goes first,
     # but nothing waits for ever: a clip approved more than 5 days ago goes before ranked ones
-    from insights import queue_rank
-    rank = queue_rank(state)
-    old = [x for x in pref if time.time() - x[1].get("approved_at", time.time()) > 5 * 86400]
+    old = [x for x in pref if now - x[1].get("approved_at", now) > 5 * 86400]
     fresh = sorted([x for x in pref if x not in old], key=lambda x: rank.get(x[0], len(rank)))
     # 2026-12-19: with a long line (111 clips = 4 weeks) pure oldest-first meant a new class waited a month.
-    # Now every other posting time takes the best NEW clip (approved in the last 5 days, ranked by the
-    # analytics); the other times take the oldest, so nothing waits for ever
+    # Now every other time takes the best NEW clip (approved in the last 5 days, ranked by the analytics); the
+    # other times take the oldest, so nothing waits for ever. Each kind of time has its own turn
     if fresh and old:
-        state["fresh_turn"] = not state.get("fresh_turn", False)
-        return [fresh[0] if state["fresh_turn"] else old[0]]
-    return [(old or fresh)[0]]
+        turn = mem["turns"][str(role)] = not mem["turns"].get(str(role), False)
+        return fresh[0] if turn else old[0]
+    return (old or fresh)[0]
+
+
+def pick_for_slot(state, slot):
+    from insights import queue_rank
+    q = queue(state)
+    if not q:
+        return []
+    mem = _line_memory(state)
+    x = _choose(q, slot, time.time(), mem, queue_rank(state))
+    state["fresh_turns"] = mem["turns"]
+    return [x]
+
+
+def post_plan(state):
+    """[(posting time, clip id, clip)] for the whole line, as it stands now: used only to tell the teacher when."""
+    from insights import queue_rank
+    q, mem, rank, out = queue(state), _line_memory(state), queue_rank(state), []
+    for t in next_slots(state, len(q)):
+        x = _choose(q, t, max(t.timestamp(), time.time()), mem, rank)
+        q = [y for y in q if y[0] != x[0]]
+        out.append((t, *x))
+    return out
+
+
+def planned(state, cid):
+    """(place in the posting order, time) of an approved clip."""
+    plan = post_plan(state)
+    hit = [(n, t) for n, (t, i, _) in enumerate(plan, 1) if i == cid]  # none: it is on hold (config hold_until)
+    return hit[0] if hit else (len(plan) + 1, next_slots(state, len(plan) + 1)[-1])
 
 
 # ---------- publishing ----------
@@ -1327,18 +1369,8 @@ def read_telegram(drive, state):
                     tg.answer(cb["id"], "এখনই পোস্ট হচ্ছে")
                     tg.edit_caption(c["msg_id"], caption(c, "✅ Approve হয়েছে · কয়েক মিনিটের মধ্যে পোস্ট হচ্ছে"))
                     continue
-                if c.get("priority"):
-                    pos = 1
-                    when = bn_time(next_slots(state, 1)[-1])
-                elif front_line(c):  # about two a day
-                    pos = sum(1 for _, x in queue(state) if front_line(x))
-                    when = bn_time(next_slots(state, 2 * pos - 1)[-1])
-                elif own_video(c):  # own videos skip the line: about one a day
-                    pos = sum(1 for _, x in queue(state) if own_video(x))
-                    when = bn_time(next_slots(state, min(pos, 1) + (pos - 1) * len(post_times()))[-1])
-                else:
-                    pos = len(queue(state))
-                    when = bn_time(next_slots(state, pos)[-1])
+                pos, when = planned(state, cid)
+                when = bn_time(when)
                 tg.answer(cb["id"], f"লাইনে রাখা হলো, পোস্ট হবে {when}")
                 tg.edit_caption(c["msg_id"], caption(c, f"✅ Approve হয়েছে · লাইনে {pos} নম্বর · "
                                                         f"পোস্ট হবে আনুমানিক {when}".translate(BN_DIGITS)),
@@ -1367,9 +1399,8 @@ def read_telegram(drive, state):
                     counts = {}
                     for c in state["clips"].values():
                         counts[c["status"]] = counts.get(c["status"], 0) + 1
-                    q = queue(state)
-                    lines = [f"{i + 1}. {bn_time(t)} · {html.escape(c['seg']['seo_title'][:60])}"
-                             for i, ((_, c), t) in enumerate(zip(q, next_slots(state, len(q))))]
+                    lines = [f"{i}. {bn_time(t)} · {html.escape(c['seg']['seo_title'][:60])}"
+                             for i, (t, _, c) in enumerate(post_plan(state), 1)]
                     tg.send_message("📊 " + (", ".join(f"{k}: {v}" for k, v in counts.items()) or "কিছু নেই")
                                     + ("\n\n🗓 পোস্টের লাইন:\n" + "\n".join(lines) if lines else ""))
                 continue
