@@ -282,7 +282,9 @@ def make_new(drive, state):
         tg.send_message(f"⚠️ Gemini ব্যস্ত থাকায় <b>{html.escape(v['name'])}</b> ক্লাসের সবটা শোনা যায়নি। "
                         "যতটুকু শোনা গেছে, তাতে ভালো অংশ পাওয়া যায়নি। Claude-কে জানান।")
     elif not segments:
-        tg.send_message(f"ℹ️ <b>{html.escape(v['name'])}</b> ক্লাসে ভালো কোনো অংশ পাওয়া যায়নি।")
+        tg.send_message(f"ℹ️ <b>{html.escape(v['name'])}</b> ক্লাসে পোস্ট করার মতো সেরা কোনো অংশ পাওয়া যায়নি "
+                        "(এখন শুধু সেরাগুলোই নেওয়া হয়)। তবু কোনো অংশ চাইলে নিচের বাটন চাপুন।",
+                        markup=tg.more_button(v["id"]))
     else:
         tg.send_message(f"🎓 <b>{html.escape(v['name'])}</b> থেকে {len(segments)}টি ভিডিও বানানো হয়েছে। "
                         f"প্রতিটা দেখে বাটন চাপুন।\n\nনিজের পছন্দের কোনো অংশ চাইলে নিচের বাটন চাপুন।",
@@ -757,6 +759,11 @@ def _line_memory(state):
             "turns": dict(state.get("fresh_turns", {}))}
 
 
+def line_points(c):
+    """How much a waiting class clip deserves the next posting time (not scored yet: an ordinary clip)."""
+    return (c.get("line_score") or 6) + (c["seg"].get("kind") == "short")
+
+
 def _choose(q, slot, now, mem, rank):
     """The video for one posting time, out of the line q. mem is updated (see _line_memory)."""
     pri = [x for x in q if x[1].get("priority")]
@@ -785,6 +792,11 @@ def _choose(q, slot, now, mem, rank):
             q = cls
     if q is not own and role:  # praise at its own time, class clips at the others; the other kind only fills a gap
         q = [x for x in q if bool(x[1]["seg"].get("is_testimonial")) == (role == "praise")] or q
+    if CFG.get("best_first") and q is not own:
+        # the teacher, 2026-12-24: the best class clips first, not a long line in order of time. The daily score
+        # (insights.judge_line) decides; a short one gets one point more, because short ones get more views. The
+        # weak ones stay in the line but only come when nothing better waits. best_first false = the rules below
+        return min(q, key=lambda x: (-line_points(x[1]), x[1].get("approved_at", 0)))
     want = "short" if slot.hour < 20 else "long"
     pref = [x for x in q if x[1]["seg"]["kind"] == want] or q
     # the daily analytics lesson ranks the waiting clips: the one most likely to do well goes first,

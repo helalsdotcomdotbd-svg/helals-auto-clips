@@ -18,7 +18,7 @@ The attached audio is a recorded online class. People speak Bangla, English or a
 Listen to the WHOLE recording carefully before answering, from the first to the last minute.
 Good parts near the end count just as much as parts near the start: check every section of the recording.
 
-TASK: Find EVERY part of good quality (up to {max_n}). Two kinds:
+TASK: Find ONLY the best parts (at most {max_n}; fewer is better than one ordinary part). Two kinds:
 
 A) "long" = the COMPLETE practice/conversation between the teacher and ONE student, from where that
    student's turn starts (greeting / being called) to where it clearly ends. Keep it whole, do not cut
@@ -56,7 +56,12 @@ For EACH part return:
 - language_spoken: "English", "Bangla" or "Mixed" (what is ACTUALLY spoken in this part)
 - speaker: "student", "teacher" or "both"
 - what_is_said_bn: 1-3 Bangla sentences describing accurately what happens
-- quality_score: 1-10 (how engaging and useful for the audience)
+- quality_score: 1-10, be strict. 9-10 = a stranger scrolling Facebook would stop and watch to the end (real joy or
+  laughter, a shy student finding courage, clear progress, two minutes or more of really good English in one go);
+  7-8 = a clear, interesting or useful moment with real life in it (a student speaking well, a friendly or funny
+  correction that works, a sentence people need at work); 5-6 = correct but ordinary practice, like many other
+  clips; 1-4 = dull, unclear, or only makes sense inside the class. Only 7 and more is posted, so most classes
+  give one to three clips, and a weak class gives none
 - overlay_title_bn: max 40 characters, Bangla title text shown ON the video
 - hook_bn: max 28 characters, a short punchy line shown big in the first 3 seconds to make people stop
   scrolling. Always Bangla. Build it from what the student really says (their main point), polished into an attractive,
@@ -380,7 +385,12 @@ The texts written for it:
    every name from the texts. Any name in the texts that does not match the on-screen name must be fixed or removed.
 Return:
 - keep: false if the clip is not worth posting or makes no sense alone
-- quality_score: 1-10 after listening
+- after listening, quality_score: 1-10, be strict. 9-10 = a stranger scrolling Facebook would stop and watch to the end (real joy or
+  laughter, a shy student finding courage, clear progress, two minutes or more of really good English in one go);
+  7-8 = a clear, interesting or useful moment with real life in it (a student speaking well, a friendly or funny
+  correction that works, a sentence people need at work); 5-6 = correct but ordinary practice, like many other
+  clips; 1-4 = dull, unclear, or only makes sense inside the class. Only 7 and more is posted, so most classes
+  give one to three clips, and a weak class gives none
 - what_is_said_bn: accurate 1-3 Bangla sentences
 - overlay_title_bn, hook_bn, thumb_text_bn, seo_title, description_bn: the corrected text (repeat the same text if it is already
   correct; keep the same length limits, SEO style and honesty rules)
