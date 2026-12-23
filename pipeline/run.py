@@ -408,6 +408,12 @@ def testimonial_backfill(drive, state):
         return
 
 
+def from_plan(c):
+    """The system's own talking video, re-made from its saved plan. A finished video made outside (imported) can
+    also say "talking", but it has no plan: only its texts can change."""
+    return bool(c["seg"].get("talking")) and not c.get("imported")
+
+
 def redo_edits(drive, state):
     from analyze import parse_edit
     todo = [(cid, c) for cid, c in state["clips"].items() if c["status"] == EDIT_REQ]
@@ -416,7 +422,7 @@ def redo_edits(drive, state):
     cache = {}
     for cid, c in todo:
         seg = c["seg"]
-        if seg.get("talking"):  # the teacher's own video: re-made from its saved plan
+        if from_plan(c):  # the teacher's own video: re-made from its saved plan
             try:
                 import talking
                 talking.redo(drive, state, cid, c, save)
@@ -430,7 +436,7 @@ def redo_edits(drive, state):
         times = (seg["start_s"], seg["end_s"], seg.get("cuts"), c.get("raw_id"))
         try:
             e = parse_edit(seg, c.get("edit_text", ""))
-            if e.get("kind") in ("short", "long"):
+            if e.get("kind") in ("short", "long") and not c.get("imported"):
                 seg["kind"] = e["kind"]
             for k in ("overlay_title_bn", "hook_bn", "thumb_text_bn", "seo_title", "description_bn"):
                 if e.get(k):
@@ -556,6 +562,8 @@ def import_ready(drive, state):
             fix_brand_seg(seg)
             sid = f"ready_{v['id']}"
             cid = "r" + time.strftime("%y%m%d%H%M")
+            while cid in state["clips"]:  # two ready videos in the same minute
+                cid += "x"
             c = {"seg": seg, "source_id": sid, "source_name": v["name"], "created": time.strftime("%Y-%m-%d"),
                  "file_id": v["id"], "imported": True, "priority": bool(seg.get("priority"))}
             state.setdefault("sources", {})[sid] = {"name": v["name"], "more_sent": True, "testi_checked": True,
@@ -1733,7 +1741,7 @@ def main():
                     or any(front_line(c) and not c.get("front_told") for _, c in queue(state))
                     or (due_slot(state) and queue(state))
                     or bool(extras_due(state)))
-        talk_edit = any(c["status"] == EDIT_REQ and c["seg"].get("talking") for c in state["clips"].values())
+        talk_edit = any(c["status"] == EDIT_REQ and from_plan(c) for c in state["clips"].values())
         redo_talk = any(n not in state.get("talk_redone", []) for n in CFG.get("talk_redo", []))
         busy = busy or redo_talk
         talk = talk_waiting or talk_edit or growth_due == "render" or redo_talk
