@@ -728,8 +728,9 @@ def queue(state):
 
 def front_line(c):
     """Students' phone videos the teacher wants out in 2-3 days instead of at the end of the line (2026-12-23):
-    config student_front_until = the last making date this counts for."""
-    return bool(c["seg"].get("student_video")) and c.get("created", "9") <= CFG.get("student_front_until", "")
+    config student_front_until = the last making date this counts for; one made again (talk_redo) keeps its place."""
+    return bool(c["seg"].get("student_video")) and (c.get("created", "9") <= CFG.get("student_front_until", "")
+                                                    or c.get("source_name") in CFG.get("talk_redo", []))
 
 
 def pick_for_slot(state, slot):
