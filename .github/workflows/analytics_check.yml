@@ -25,9 +25,6 @@ jobs:
           python-version: "3.12"
           cache: pip
       - run: pip install -q -r requirements.txt
-      - name: What analytics can we read (read-only)
+      - name: Numbers by kind of video and time (read-only)
         working-directory: pipeline
-        run: python insights.py --probe
-      - name: Today's report, printed only (nothing sent or saved)
-        working-directory: pipeline
-        run: python insights.py --dry
+        run: python mix_report.py
