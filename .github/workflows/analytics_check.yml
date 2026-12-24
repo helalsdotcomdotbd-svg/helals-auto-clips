@@ -27,4 +27,4 @@ jobs:
       - run: pip install -q -r requirements.txt
       - name: Numbers by kind of video and time (read-only)
         working-directory: pipeline
-        run: python mix_report.py
+        run: python growth_report.py
