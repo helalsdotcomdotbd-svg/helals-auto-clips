@@ -490,6 +490,93 @@ def short_limits(state):
     return CFG["short_min_seconds"], CFG["short_max_seconds"]
 
 
+JUDGE_PROMPT = """You choose which videos of HELAL'S English Centre deserve one of only 3 posting times a day.
+Audience: Bangladeshi workers abroad (Middle East, Malaysia, Singapore) on Facebook, YouTube and Instagram.
+Goal: they stop scrolling, enjoy it, comment or share, and start to trust the centre. The videos are real moments
+from live classes. The teacher's rule: fewer videos, only the best ones.
+
+How our posted videos did (views 48 hours after posting; many things besides the video itself also play a part):
+{evidence}
+
+Already judged before, as a yardstick (may be empty):
+{anchors}
+
+Judge each of these waiting videos from its description. score 1-10:
+ 9-10: a stranger would stop and watch to the end: a moving or joyful moment, laughter, a shy student finding
+       courage, clear progress, warm praise, or minutes of really good English from a student
+ 7-8:  a clear, interesting point: a useful everyday sentence with a real exchange, a friendly funny correction
+ 5-6:  correct but ordinary practice, one of many like it
+ 1-4:  dull, confusing without the class, mostly drilling or grammar, or nothing happens
+Be strict and use the whole scale: most ordinary class practice is 5 or 6, and at most a quarter should get 8 or
+more. When several videos show nearly the same thing, only the best one keeps a high score. A long video needs a
+stronger reason to be watched than a short one. Judge only what the description says; never assume more.
+why_bn: the reason in one short simple Bangla sentence, without any person's name.
+
+{clips}
+"""
+
+
+def judge_line(state):
+    """Give every waiting clip that has none yet a score (c["line_score"]) for how much it deserves a posting time."""
+    from pydantic import BaseModel
+    from typing import List
+    from google import genai
+    from google.genai import types
+
+    class Score(BaseModel):
+        id: str
+        score: int
+        why_bn: str
+
+    class Scores(BaseModel):
+        scores: List[Score]
+
+    def brief(cid, c):
+        s = c["seg"]
+        return {"id": cid, "kind": s.get("kind"), "seconds": clip_seconds(s), "praise": bool(s.get("is_testimonial")),
+                "language": s.get("language_spoken"), "speaker": s.get("speaker"), "title": s.get("seo_title"),
+                "hook": s.get("hook_bn"), "what_happens": (s.get("what_is_said_bn") or "")[:400]}
+
+    def is_class(c):  # the teacher's own videos and students' phone videos have their own places in the line
+        return not c["seg"].get("talking")
+
+    todo = {cid: c for cid, c in state["clips"].items()
+            if c["status"] == "approved" and is_class(c) and not c.get("line_score")}
+    if not todo:
+        return 0
+    seen = [(views_at(state.get("stats", {}).get(cid, {}), 48), c) for cid, c in state["clips"].items()
+            if c["status"] == "posted" and is_class(c)]
+    seen = sorted([x for x in seen if x[0] is not None], key=lambda x: -x[0])
+    ends = seen[:12] + seen[12:][-12:]
+    evidence = [{"views_48h": v, "kind": c["seg"].get("kind"), "seconds": clip_seconds(c["seg"]),
+                 "praise": bool(c["seg"].get("is_testimonial")), "title": c["seg"].get("seo_title")} for v, c in ends]
+    judged = sorted([(cid, c) for cid, c in state["clips"].items() if c.get("line_score")],
+                    key=lambda x: x[1].get("created", ""))[-15:]
+    anchors = [{**brief(cid, c), "score": c["line_score"]} for cid, c in judged]
+    prompt = JUDGE_PROMPT.format(evidence=json.dumps(evidence, ensure_ascii=False),
+                                 anchors=json.dumps(anchors, ensure_ascii=False),
+                                 clips=json.dumps([brief(cid, c) for cid, c in todo.items()], ensure_ascii=False))
+    client = genai.Client(api_key=os.environ["GEMINI_API_KEY"],
+                          http_options=types.HttpOptions(api_version="v1beta", timeout=600000))
+    for m in CFG.get("insight_models") or ["gemini-flash-latest", "gemini-flash-lite-latest"]:
+        try:
+            resp = client.models.generate_content(
+                model=m, contents=prompt,
+                config=types.GenerateContentConfig(response_mime_type="application/json",
+                                                   response_schema=Scores, temperature=0.1))
+            n = 0
+            for x in json.loads(resp.text).get("scores", []):
+                c = todo.get(x.get("id"))
+                if c and 1 <= int(x.get("score") or 0) <= 10:
+                    c["line_score"], c["line_why"] = int(x["score"]), (x.get("why_bn") or "")[:200]
+                    n += 1
+            log(f"insights: {n} of {len(todo)} waiting clips scored for the line ({m})")
+            return n
+        except Exception as e:
+            log(f"insights: scoring the line with {m} failed: {str(e)[:150]}")
+    return 0
+
+
 def queue_rank(state):
     """{clip id: position} from the last lesson; clips not ranked keep their place after the ranked ones."""
     order = (state.get("learnings") or {}).get("queue_order") or []
@@ -544,6 +631,8 @@ def daily(drive, state, send, save):
         del state["learning_log"][:-30]
         L["new_rules"] = [r for r in L["editor_rules"] if r not in (old.get("editor_rules") or [])]
         state["learnings"] = L
+    if CFG.get("best_first"):
+        judge_line(state)
 
     # The teacher's rule (2026-12-04): no daily report. Learning runs silently every day; Telegram gets only
     # a 3-line weekly note (Friday), plus a message when the teacher must do something.

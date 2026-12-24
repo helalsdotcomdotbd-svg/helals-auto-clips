@@ -10,8 +10,10 @@
   "drive_edit_copies": "7_Edit_Copies",
   "drive_ready": "8_Ready_To_Post",
   "progress_min_days": 30,
-  "max_segments_per_video": 6,
-  "min_quality_score": 6,
+  "max_segments_per_video": 3,
+  "min_quality_score": 7,
+  "best_first": true,
+  "best_first_note": "2026-12-24, the teacher: only the best class clips, no long line. At most 3 clips a class (student praise comes on top and is always kept) and only scores of 7 or more on a stricter scale; the waiting line goes best first. To go back: max_segments_per_video 6, min_quality_score 6, best_first false.",
   "design_variants": true,
   "short_min_seconds": 20,
   "short_max_seconds": 60,
@@ -54,11 +56,16 @@
   ],
   "post_times_bd": [
     "12:00",
-    "15:00",
-    "19:00",
-    "22:00"
+    "15:55",
+    "20:06"
   ],
-  "post_times_note": "Bangladesh time, 4 posts a day (teacher chose 4 on 2026-12-07 to clear the backlog). 12:00 = Gulf morning tea break, Malaysia 2 PM. 15:00 = Gulf lunch break (12-1 PM), Malaysia 5 PM. 19:00 = Malaysia/Singapore after work (9 PM), Bangladesh evening, Gulf 4-5 PM. 22:00 = Gulf after work (7-8 PM), Bangladesh prime time. Shorts preferred at 15:00 and 19:00, long videos at 22:00.",
+  "slot_kinds": [
+    "class",
+    "praise",
+    "own"
+  ],
+  "learn_post_times": false,
+  "post_times_note": "Bangladesh time, 3 posts a day (teacher chose 3 on 2026-12-24: 1 own video, 1 student praise, 1 class clip; 4 a day since 2026-12-08 brought no more views in total). slot_kinds gives the kind for each time, in the same order; when that kind is not ready a class clip goes. The 11 PM post is dropped (fewest views). learn_post_times is off so the analytics do not move the times during the test: look at the result on 2027-01-10 before switching it on again (it would bring back a time around 11 PM).",
   "end_card": [
     "নতুন ব্যাচে ভর্তি চলছে",
     "আজই WhatsApp করুন",
