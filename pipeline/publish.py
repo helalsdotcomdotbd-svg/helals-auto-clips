@@ -255,7 +255,7 @@ def _ig_copy(video: Path) -> Path:
 # Instagram processes the upload while we wait and gives up after about 30 seconds (ProcessingFailedError). Longer
 # full-HD class clips hit that limit whatever their file size (tested 2026-12-21 with tools/ig_test.py: 141 s at
 # 1920 px failed 4 of 4, at 854 px it passed). So a refused video is tried again with a smaller picture.
-IG_SMALLER = [(1280, 2000), (854, 1200), (640, 800)]  # longest side in px, max video kbit/s
+IG_SMALLER = [(1280, 2000), (854, 1200), (640, 800), (480, 500), (360, 300)]  # longest side in px, max video kbit/s
 
 
 class InstagramRefused(RuntimeError):
