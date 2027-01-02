@@ -108,6 +108,7 @@
   "talk_role_en": "Founder, HELAL'S English Centre",
   "talk_voice_lufs": -15,
   "talk_background_blur": true,
+  "talk_teaser": false,
   "talk_blur_sigma": 2.25,
   "talk_nasheed_for_islamic": true,
   "talk_nasheed_db": -0.5,
