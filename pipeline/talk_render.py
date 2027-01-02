@@ -633,6 +633,7 @@ def paste(base, img, cx, cy, s=1.0, alpha=1.0):
 class Graphics:
     def __init__(self, plan, hook_len, content_start, content_end, caps, popups, face=None):
         self.plan, self.hook_len = plan, hook_len
+        self.title_over_video = False  # no teaser: the hook title sits over the first seconds of the video
         self.face = face  # (top, chin) of the speaker, or None
         self.cs, self.ce = content_start, content_end
         self.total = content_end + END
@@ -867,7 +868,14 @@ class Graphics:
         """Corner logo, lower third, pop-ups and captions over the video. Returns (key, image); the key is the
         same while nothing moves, so the picture is made only once for that time."""
         parts = ["c"]
-        lt = t - self.cs - 0.6
+        title, title_low = None, False
+        if self.title_over_video and t < self.cs + self.hook_len:
+            tkey, title = self.hook_layer(t - self.cs)
+            parts.append(tkey)
+            if title is not None and self.face:
+                box = title.getbbox()
+                title_low = bool(box) and box[1] >= self.face[1] - 10  # under the chin, where captions go
+        lt = t - self.cs - 0.6 - (self.hook_len if self.title_over_video else 0)
         if 0 <= lt <= 4.6:
             parts.append(("lt", round(min(lt, 0.45) * 30) if lt < 2.3 else round(max(0, lt - 4.15) * 30) + 100))
         act_pops = []
@@ -905,13 +913,15 @@ class Graphics:
                 continue
             paste(im, card, W / 2, y + card.height / 2, s)
             y += card.height + 30
-        if cap is not None:
+        if cap is not None and not title_low:
             c = self.caps[cap]
             h = self.cap_imgs[cap].height
             cy = CAP_Y if not self.face else min(max(CAP_Y, self.face[1] + 30 + h / 2), CAP_LOW)
             if 0 <= lt <= 4.6 and cy + h / 2 > LOWER_Y - 15:  # the name card is on screen
                 cy = LOWER_Y - 15 - h / 2
             paste(im, self.cap_imgs[cap], W / 2, cy, 0.86 + 0.14 * back((t - c["t0"]) / 0.18))
+        if title is not None:
+            im.alpha_composite(title)
         if len(self.cache) > 64:
             self.cache.clear()
         self.cache[key] = im
@@ -1006,6 +1016,10 @@ def render(prep: Path, voice_wav: Path, chunks, plan: dict, keep, out: Path, par
     hook_len = sum(n for _, n, _ in hook_fr) / FPS
     if hook_len > 6.5:  # a hook must be short
         hook_fr, hook_len = [], 0.0
+    title_len = 0.0
+    if not CFG.get("talk_teaser", False):  # start straight on the speaker; the hook is only a title on screen
+        hook_fr, hook_len = [], 0.0
+        title_len = 3.0 if hook.get("text_bn") else 0.0
     intro_at = hook_len
     intro = INTRO if hook_len else 0.0  # without a hook, start with the speaker, not with a logo screen
     cs = intro_at + intro
@@ -1018,6 +1032,10 @@ def render(prep: Path, voice_wav: Path, chunks, plan: dict, keep, out: Path, par
     log(f"  face zone: {'none' if not face else [int(v) for v in face]}, picture moved up {dy}px")
     g = Graphics({**plan, "hook_text_bn": (hook.get("text_bn") or "") if hook_len else "",
                   "hook_key_bn": hook.get("key_word_bn", "")}, hook_len, cs, ce, caps, pops, face)
+    if title_len:
+        g.plan["hook_text_bn"] = hook["text_bn"]
+        g.hook_words = g._hook_words(hook["text_bn"])
+        g.hook_len, g.title_over_video = title_len, True
     music = bool(plan.get("is_islamic")) and CFG.get("talk_nasheed_for_islamic", True) and not plan.get("no_music")
     audio = WORK / (out.stem + "_mix.wav")
     mix_audio(voice_wav, hook_fr, main_fr, total, intro_at, intro, ce, music, audio)
