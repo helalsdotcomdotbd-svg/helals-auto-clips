@@ -340,6 +340,74 @@ class Reader:
             pass
 
 
+# ======================================================================= keep text off the face
+CAP_Y, CAP_LOW, LOWER_Y = 1330, 1560, 1560  # usual caption centre, lowest caption centre, name card top
+
+
+FACE_MODEL_URL = ("https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/"
+                  "float16/latest/blaze_face_short_range.tflite")
+
+
+def face_zone(prep: Path, pieces, samples=16):
+    """(forehead top, chin) of the speaker in the 1080x1920 picture, or None when no face is found."""
+    try:
+        import mediapipe as mp
+        from mediapipe.tasks.python import BaseOptions, vision
+        model = WORK / "blaze_face_short_range.tflite"
+        if not model.exists():
+            import requests
+            r = requests.get(FACE_MODEL_URL, timeout=120)
+            r.raise_for_status()
+            model.write_bytes(r.content)
+        det = vision.FaceDetector.create_from_options(vision.FaceDetectorOptions(
+            base_options=BaseOptions(model_asset_path=str(model)), running_mode=vision.RunningMode.IMAGE))
+        total = sum(n for _, n, _ in pieces)
+        found = []
+        for k in range(samples):
+            want = total * (k + 0.5) / samples
+            for a, n, _ in pieces:
+                if want < n:
+                    break
+                want -= n
+            fr = subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{(a + want) / FPS:.2f}", "-i", str(prep),
+                                 "-frames:v", "1", "-vf", "scale=540:960", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+                                capture_output=True, timeout=300).stdout
+            if len(fr) < 540 * 960 * 3:
+                continue
+            img = np.frombuffer(fr[:540 * 960 * 3], np.uint8).reshape(960, 540, 3).copy()
+            faces = det.detect(mp.Image(image_format=mp.ImageFormat.SRGB, data=img)).detections
+            if faces:
+                box = max((f.bounding_box for f in faces), key=lambda b: b.width * b.height)
+                found.append(((box.origin_y - 0.3 * box.height) * 2, (box.origin_y + 1.08 * box.height) * 2))
+        det.close()
+        if len(found) < max(3, samples // 4):
+            return None
+        tops, chins = zip(*found)
+        return (float(np.percentile(tops, 20)), float(np.percentile(chins, 80)))
+    except Exception as e:  # never fail a video because of this
+        log(f"  face check off: {e}")
+        return None
+
+
+def face_layout(face):
+    """(how far to move the picture up, face top and chin after that). A close-up is moved up so that the
+    captions get their own band under the chin instead of covering the mouth."""
+    if not face:
+        return 0, None
+    top, chin = face
+    dy = int(max(0, min(chin - 1380, top - 220, 520)))
+    return dy - dy % 2, (top - dy, chin - dy)
+
+
+def move_up(frame, dy):
+    if not dy:
+        return frame
+    out = np.empty_like(frame)
+    out[:H - dy] = frame[dy:]
+    out[H - dy:] = DG
+    return out
+
+
 # ======================================================================= timeline
 def build_timeline(chunks, keep, hook):
     """chunks: [[s, e]] speech pieces of the source; keep: set of chunk ids kept; hook: (first, last) ids or None.
@@ -563,8 +631,9 @@ def paste(base, img, cx, cy, s=1.0, alpha=1.0):
 
 
 class Graphics:
-    def __init__(self, plan, hook_len, content_start, content_end, caps, popups):
+    def __init__(self, plan, hook_len, content_start, content_end, caps, popups, face=None):
         self.plan, self.hook_len = plan, hook_len
+        self.face = face  # (top, chin) of the speaker, or None
         self.cs, self.ce = content_start, content_end
         self.total = content_end + END
         self.caps, self.popups = caps, popups
@@ -737,7 +806,12 @@ class Graphics:
                 x += ww
                 k += 1
         a = ease(t / 0.25) * (1 - ease((t - (self.hook_len - 0.3)) / 0.3))
-        paste(im, panel, W / 2, 470, 0.92 + 0.08 * back(t / 0.3), a)
+        cy = 470
+        if self.face and 470 + ph / 2 > self.face[0]:  # it would cover the face
+            cy = self.face[0] - ph / 2 - 20
+            if cy - ph / 2 < 160:  # no room above the head: under the chin
+                cy = min(self.face[1] + ph / 2 + 20, CAP_LOW + 80 - ph / 2)
+        paste(im, panel, W / 2, cy, 0.92 + 0.08 * back(t / 0.3), a)
         self.cache = {key: im}
         return key, im
 
@@ -817,7 +891,7 @@ class Graphics:
         im.alpha_composite(self.corner, (28, 40))
         if 0 <= lt <= 4.6:
             x = int(-780 + 780 * ease(lt / 0.45)) if lt < 2.3 else int(-780 * ease((lt - 4.15) / 0.45)) if lt > 4.15 else 0
-            im.alpha_composite(self.lower, (40 + x, 1560))
+            im.alpha_composite(self.lower, (40 + x, LOWER_Y))
         y = 250
         for n in act_pops:
             p, img = self.popups[n], self.pop_imgs[n]
@@ -827,11 +901,17 @@ class Graphics:
                 card = self._check_card(img[1], ease((t - p["t0"] - 0.25) / 0.4), img[2])
             else:
                 card = img[1]
+            if self.face and y + card.height > self.face[0]:  # no pop-up over the face
+                continue
             paste(im, card, W / 2, y + card.height / 2, s)
             y += card.height + 30
         if cap is not None:
             c = self.caps[cap]
-            paste(im, self.cap_imgs[cap], W / 2, 1330, 0.86 + 0.14 * back((t - c["t0"]) / 0.18))
+            h = self.cap_imgs[cap].height
+            cy = CAP_Y if not self.face else min(max(CAP_Y, self.face[1] + 30 + h / 2), CAP_LOW)
+            if 0 <= lt <= 4.6 and cy + h / 2 > LOWER_Y - 15:  # the name card is on screen
+                cy = LOWER_Y - 15 - h / 2
+            paste(im, self.cap_imgs[cap], W / 2, cy, 0.86 + 0.14 * back((t - c["t0"]) / 0.18))
         if len(self.cache) > 64:
             self.cache.clear()
         self.cache[key] = im
@@ -927,16 +1007,20 @@ def render(prep: Path, voice_wav: Path, chunks, plan: dict, keep, out: Path, par
     if hook_len > 6.5:  # a hook must be short
         hook_fr, hook_len = [], 0.0
     intro_at = hook_len
-    cs = intro_at + INTRO
+    intro = INTRO if hook_len else 0.0  # without a hook, start with the speaker, not with a logo screen
+    cs = intro_at + intro
     o, ce = out_time_map(main, cs)
     total = ce + END
     caps = caption_pieces(plan.get("captions") or [], chunks, keep, o)
     pops = popup_times(plan.get("popups") or [], chunks, keep, o, ce)
+    face = None if CFG.get("talk_no_zoom") or not CFG.get("talk_face_safe", True) else face_zone(prep, main_fr)
+    dy, face = face_layout(face)
+    log(f"  face zone: {'none' if not face else [int(v) for v in face]}, picture moved up {dy}px")
     g = Graphics({**plan, "hook_text_bn": (hook.get("text_bn") or "") if hook_len else "",
-                  "hook_key_bn": hook.get("key_word_bn", "")}, hook_len, cs, ce, caps, pops)
+                  "hook_key_bn": hook.get("key_word_bn", "")}, hook_len, cs, ce, caps, pops, face)
     music = bool(plan.get("is_islamic")) and CFG.get("talk_nasheed_for_islamic", True) and not plan.get("no_music")
     audio = WORK / (out.stem + "_mix.wav")
-    mix_audio(voice_wav, hook_fr, main_fr, total, intro_at, INTRO, ce, music, audio)
+    mix_audio(voice_wav, hook_fr, main_fr, total, intro_at, intro, ce, music, audio)
     log(f"  rendering {total:.0f} s video ({len(caps)} captions, {len(pops)} pop-ups, "
         f"hook {hook_len:.1f} s, {'nasheed' if music else 'voice only'})")
     enc = subprocess.Popen(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt",
@@ -959,7 +1043,7 @@ def render(prep: Path, voice_wav: Path, chunks, plan: dict, keep, out: Path, par
                     yield blur(f)
                     continue
                 zz = z + 0.010 * (k / FPS)
-                yield blur(zoom_frame(f, zz))
+                yield move_up(blur(zoom_frame(f, zz)), dy)
     try:
         # 1) hook
         if hook_fr:
@@ -972,7 +1056,7 @@ def render(prep: Path, voice_wav: Path, chunks, plan: dict, keep, out: Path, par
             rd.close()
             blur.reset()
         # 2) brand intro
-        for n in range(int(round(INTRO * FPS))):
+        for n in range(int(round(intro * FPS))):
             im = g.intro(n / FPS)
             put(np.asarray(im.convert("RGB")) if n < INTRO * FPS - 8 else
                 blend(np.zeros((H, W, 3), np.uint8), layer_arrays(im)))
